@@ -148,16 +148,24 @@ def publish_staged(staged: Sequence[tuple[Path, Path]]) -> None:
     try:
         for temporary, destination in staged:
             os.replace(temporary, destination)
-    except Exception:
+    except BaseException:
+        # Includes KeyboardInterrupt. Cleanup must not replace this error.
         discard_staged(staged)
         raise
 
 
 def discard_staged(staged: Sequence[tuple[Path, Path]]) -> None:
-    """Remove temp files that were not renamed into place."""
+    """Remove temp files that were not renamed into place.
+
+    Cleanup is best-effort. If unlink fails, the original write or rename
+    error is the one the caller must see.
+    """
 
     for temporary, _destination in staged:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _write_temp(directory: Path, name: str, encoding: str, write: Callable[[object], None]) -> Path:
@@ -183,14 +191,23 @@ def _write_temp(directory: Path, name: str, encoding: str, write: Callable[[obje
     fd = os.open(temporary, flags, 0o644)
     try:
         handle = os.fdopen(fd, "w", encoding=encoding, newline="")
-    except Exception:
+    except BaseException:
         os.close(fd)
-        temporary.unlink(missing_ok=True)
+        _discard_one(temporary)
         raise
     try:
         with handle:
             write(handle)
-    except Exception:
-        temporary.unlink(missing_ok=True)
+    except BaseException:
+        _discard_one(temporary)
         raise
     return temporary
+
+
+def _discard_one(temporary: Path) -> None:
+    """Remove one temp file. A cleanup error must not hide the write error."""
+
+    try:
+        temporary.unlink(missing_ok=True)
+    except OSError:
+        pass

@@ -210,6 +210,12 @@ before you look inside it.
   such as `\xff`, so the CSV stays valid UTF-8. A filename that starts
   with `=` can be a formula if Excel opens the CSV. The tools do not
   rewrite evidence names. Timeline Explorer does not evaluate formulas.
+- Two renames cannot be one atomic step. Do not run two copies of a tool
+  into the same output directory at the same time; the reports can mix.
+- Temp-then-rename needs free space for the new report beside the old one.
+  Reports are small, and the temp file is removed if the write fails.
+- The symlink-swap test replaces the file before the read. It does not
+  race the open itself; `O_NOFOLLOW` is what covers that gap.
 - Listing a directory can still update that directory's own access time.
   There is no portable flag that prevents it.
 - MD5 and SHA-1 are identifiers for existing hash sets. They are not

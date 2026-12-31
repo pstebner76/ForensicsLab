@@ -199,14 +199,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # Diagnostics go to stderr so a person can redirect stdout and still
     # have only the records in the redirect.
-    try:
-        if reader.atime_warning:
-            print(portable_text(reader.atime_warning), file=sys.stderr)
-        for note in found.notes:
-            print(portable_text(note), file=sys.stderr)
-    except UnicodeEncodeError as exc:
-        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
-        return 1
+    if reader.atime_warning:
+        _emit(sys.stderr, str(portable_text(reader.atime_warning)))
+    for note in found.notes:
+        _emit(sys.stderr, str(portable_text(note)))
 
     try:
         write_console(rows, fields)
@@ -219,10 +215,6 @@ def main(argv: list[str] | None = None) -> int:
         # stdout at devnull so that final flush has somewhere to go.
         # The exit code is unchanged: a closed pipe is not a failed read.
         _silence_stdout()
-    except UnicodeEncodeError as exc:
-        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
-        return 1
-
     write_failed = False
     policy_refusal = False
     staged: list[tuple[Path, Path]] = []
@@ -240,30 +232,48 @@ def main(argv: list[str] | None = None) -> int:
             staged.append(stage_json(json_dir, stem, rows, fields))
         publish_staged(staged)
         for _temporary, destination in staged:
-            print(portable_text(f"Wrote {destination}"), file=sys.stderr)
+            # The report is already on disk. A stderr encoding problem
+            # must not turn that success into exit code 1.
+            _emit(sys.stderr, str(portable_text(f"Wrote {destination}")))
     except UsageError as exc:
-        discard_staged(staged)
-        print(portable_text(f"error: {exc}"), file=sys.stderr)
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
         policy_refusal = True
     except OSError as exc:
-        discard_staged(staged)
-        print(f"error: Cannot write output: {exc.strerror or exc}", file=sys.stderr)
+        _emit(sys.stderr, f"error: Cannot write output: {exc.strerror or exc}")
         write_failed = True
-    except UnicodeEncodeError as exc:
+    except BaseException:
+        # Ctrl-C during staging must still remove the temp files, then
+        # propagate. discard_staged runs again in finally and is harmless.
         discard_staged(staged)
-        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
-        return 1
+        raise
     else:
         policy_refusal = False
+    finally:
+        discard_staged(staged)
 
     errors = list(found.errors) + list(read_errors)
     for error in errors:
-        print(portable_text(f"error: {error}"), file=sys.stderr)
+        _emit(sys.stderr, str(portable_text(f"error: {error}")))
     if policy_refusal:
         return 2
     if write_failed or errors:
         return 1
     return 0
+
+
+def _emit(stream, message: str) -> None:
+    """Write one diagnostic line without raising UnicodeEncodeError.
+
+    ``portable_text`` already turns surrogate escapes into UTF-8. The
+    stream itself may still be ASCII or another narrow encoding. Encoding
+    with ``backslashreplace`` against that stream's encoding keeps the
+    line printable. A report that was written successfully must not be
+    reported as failed because this success line could not be encoded.
+    """
+
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    safe = message.encode(encoding, "backslashreplace").decode(encoding, "replace")
+    print(safe, file=stream)
 
 
 def _silence_stdout() -> None:
