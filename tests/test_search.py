@@ -107,7 +107,8 @@ def test_invalid_regex_is_rejected_when_no_files_are_scanned(tmp_path, capsys):
 
 def test_regex_anchors_do_not_match_internal_chunk_boundaries(tmp_path):
     image = tmp_path / "disk.dd"
-    image.write_bytes(b"A" * 20 + b"secret" + b"B" * 20)
+    # Longer than the regex overlap, so an internal window edge is real.
+    image.write_bytes(b"A" * 70000 + b"secret" + b"B" * 70000)
     reader = EvidenceReader(chunk_size=16)
     start_rows = search_file(
         image,

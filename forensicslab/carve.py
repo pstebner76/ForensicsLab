@@ -251,8 +251,10 @@ def _carve_one(
     handle.seek(start)
     if type_name == "ZIP" and handle.read(4) == b"PK\x05\x06":
         handle.seek(start)
-        if _zip_end(handle, start, start + cap, start) is None:
+        if _zip_end(handle, start, _file_size(handle), start) is None:
             # A decoy end record is not an empty archive. Skip it.
+            # A valid record that runs past --max-size is still carved,
+            # and the copy stops at the cap.
             return None
     handle.seek(start)
     ended = "size cap hit"
@@ -415,10 +417,13 @@ def _copy_zip(handle, output, cap: int, chunk_size: int) -> tuple[int, str]:
         if not chunk:
             break
         window = tail + chunk
-        index = window.find(b"PK\x05\x06")
         output.write(chunk)
         written += len(chunk)
-        if index != -1:
+        search_from = 0
+        while True:
+            index = window.find(b"PK\x05\x06", search_from)
+            if index == -1:
+                break
             record_at = start + written - len(window) + index
             end = _zip_end(handle, record_at, start + cap, start)
             if end is not None and end <= start + written:
@@ -434,6 +439,7 @@ def _copy_zip(handle, output, cap: int, chunk_size: int) -> tuple[int, str]:
                     written += len(piece)
                 if written == end - start:
                     return written, "footer found"
+            search_from = index + 1
         tail = window[-3:]
     return written, "size cap hit"
 
@@ -456,24 +462,86 @@ def _zip_end(handle, record_at: int, limit: int, archive_start: int) -> int | No
         # point back at a real directory, or at an empty archive.
         disk = int.from_bytes(record[4:6], "little")
         start_disk = int.from_bytes(record[6:8], "little")
+        entries_here = int.from_bytes(record[8:10], "little")
         entries = int.from_bytes(record[10:12], "little")
         cd_size = int.from_bytes(record[12:16], "little")
         cd_offset = int.from_bytes(record[16:20], "little")
+        directory_end = record_at
         if disk != 0 or start_disk != 0:
             return None
+        if (
+            entries == 0xFFFF
+            or cd_size == 0xFFFFFFFF
+            or cd_offset == 0xFFFFFFFF
+        ):
+            zip64 = _zip64_directory(handle, record_at, archive_start)
+            if zip64 is None:
+                return None
+            entries, cd_size, cd_offset, directory_end = zip64
         if entries == 0:
-            if cd_size != 0:
+            if entries_here != 0 or cd_size != 0 or cd_offset != 0:
                 return None
             return end
         # Offsets in the EOCD are relative to the start of the archive,
-        # which may itself sit inside a larger image.
-        if archive_start + cd_offset + cd_size != record_at:
+        # which may itself sit inside a larger image. A digital signature
+        # record may sit between the directory and the end record.
+        directory_at = archive_start + cd_offset
+        if not _directory_reaches(handle, directory_at, cd_size, directory_end):
             return None
-        handle.seek(archive_start + cd_offset)
+        handle.seek(directory_at)
         signature = handle.read(4)
         if signature != b"PK\x01\x02":
             return None
         return end
+    finally:
+        handle.seek(current)
+
+
+def _directory_reaches(handle, directory_at: int, cd_size: int, directory_end: int) -> bool:
+    """True when the central directory ends at ``directory_end``.
+
+    A ZIP digital signature, ``PK\\x05\\x05``, may follow the directory.
+    """
+
+    classic_end = directory_at + cd_size
+    if classic_end == directory_end:
+        return True
+    if classic_end > directory_end:
+        return False
+    current = handle.tell()
+    try:
+        handle.seek(classic_end)
+        header = handle.read(6)
+        if len(header) < 6 or not header.startswith(b"PK\x05\x05"):
+            return False
+        signature_len = int.from_bytes(header[4:6], "little")
+        return classic_end + 6 + signature_len == directory_end
+    finally:
+        handle.seek(current)
+
+
+def _zip64_directory(
+    handle, record_at: int, archive_start: int
+) -> tuple[int, int, int, int] | None:
+    """Return ZIP64 entry count, directory size, directory offset, and directory end."""
+
+    if record_at < 20:
+        return None
+    current = handle.tell()
+    try:
+        handle.seek(record_at - 20)
+        locator = handle.read(20)
+        if len(locator) < 20 or not locator.startswith(b"PK\x06\x07"):
+            return None
+        zip64_at = archive_start + int.from_bytes(locator[8:16], "little")
+        handle.seek(zip64_at)
+        record = handle.read(56)
+        if len(record) < 56 or not record.startswith(b"PK\x06\x06"):
+            return None
+        entries = int.from_bytes(record[32:40], "little")
+        cd_size = int.from_bytes(record[40:48], "little")
+        cd_offset = int.from_bytes(record[48:56], "little")
+        return entries, cd_size, cd_offset, zip64_at
     finally:
         handle.seek(current)
 

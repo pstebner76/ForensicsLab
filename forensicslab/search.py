@@ -327,25 +327,61 @@ def _touches_window_end(window: bytes, end: int) -> bool:
 
 
 def _regex_anchors(pattern: bytes) -> tuple[bool, bool]:
-    """Return whether the pattern uses a start anchor or an end anchor."""
+    """Return whether every top-level branch is anchored at the start or end.
 
-    start = False
-    end = False
+    A ``^`` or ``$`` inside a character class is a literal. A pattern such as
+    ``secret|^other`` can still match away from the file start, so the start
+    guard applies only when every branch is start-anchored.
+    """
+
+    branches = _top_level_branches(pattern)
+    start = all(_branch_anchor(branch)[0] for branch in branches)
+    end = all(_branch_anchor(branch)[1] for branch in branches)
+    return start, end
+
+
+def _top_level_branches(pattern: bytes) -> list[bytes]:
+    branches: list[bytes] = []
+    current = bytearray()
     index = 0
+    depth = 0
+    in_class = False
     while index < len(pattern):
         byte = pattern[index]
-        if byte == 0x5C:  # backslash
-            if index + 1 < len(pattern) and pattern[index + 1] in (ord("A"),):
-                start = True
-            if index + 1 < len(pattern) and pattern[index + 1] in (ord("Z"), ord("z")):
-                end = True
+        if byte == 0x5C and index + 1 < len(pattern):
+            current.extend(pattern[index:index + 2])
             index += 2
             continue
-        if byte == ord("^"):
-            start = True
-        elif byte == ord("$"):
-            end = True
+        if in_class:
+            current.append(byte)
+            if byte == ord("]"):
+                in_class = False
+            index += 1
+            continue
+        if byte == ord("["):
+            in_class = True
+            current.append(byte)
+        elif byte == ord("("):
+            depth += 1
+            current.append(byte)
+        elif byte == ord(")") and depth:
+            depth -= 1
+            current.append(byte)
+        elif byte == ord("|") and depth == 0:
+            branches.append(bytes(current))
+            current = bytearray()
+        else:
+            current.append(byte)
         index += 1
+    branches.append(bytes(current))
+    return branches
+
+
+def _branch_anchor(branch: bytes) -> tuple[bool, bool]:
+    start = branch.startswith(b"^") or branch.startswith(b"\\A")
+    end = branch.endswith(b"$") or branch.endswith(b"\\Z") or branch.endswith(b"\\z")
+    if branch.endswith(b"\\$"):
+        end = False
     return start, end
 
 
