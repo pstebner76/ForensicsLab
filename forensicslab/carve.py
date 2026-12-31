@@ -94,7 +94,9 @@ def header_magics(type_name: str) -> tuple[bytes, ...]:
     """Return the header signatures for one carvable type, from the sig table."""
 
     if type_name == "ZIP":
-        return (b"PK\x03\x04",)
+        # PK\x03\x04 starts a local file. PK\x05\x06 is an empty archive,
+        # which has no local-file header.
+        return (b"PK\x03\x04", b"PK\x05\x06")
     return tuple(signature.magic for signature in SIGNATURES if signature.name == type_name)
 
 
@@ -172,6 +174,12 @@ def carve_image(
                 continue
             start, type_name = found
             row = _carve_one(handle, image, out_dir, start, type_name, caps[type_name], reader, force)
+            if row is None:
+                position = start + 1
+                scanned_until = position
+                handle.seek(position)
+                carry = b""
+                continue
             rows.append(row)
             # Resume after this object so a nested header is not carved again.
             position = int(row["EndOffset"])
@@ -230,7 +238,7 @@ def _carve_one(
     cap: int,
     reader: EvidenceReader,
     force: bool,
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     """Stream one object to a temp file, then rename it into place."""
 
     prefix, extension = OUTPUT_NAMES[type_name]
@@ -238,14 +246,23 @@ def _carve_one(
     destination = out_dir / output_name
     if destination.exists() and not force:
         raise UsageError(f"Carved file already exists: {destination}. Pass --force to replace it.")
+    _refuse_replacing_image(destination, image)
     temporary = out_dir / f".{output_name}.{os.getpid()}.tmp"
+    handle.seek(start)
+    if type_name == "ZIP" and handle.read(4) == b"PK\x05\x06":
+        handle.seek(start)
+        if _zip_end(handle, start, _file_size(handle), start) is None:
+            # A decoy end record is not an empty archive. Skip it.
+            # A valid record that runs past --max-size is still carved,
+            # and the copy stops at the cap.
+            return None
     handle.seek(start)
     ended = "size cap hit"
     written = 0
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    fd = os.open(temporary, flags, 0o644)
+    fd = os.open(temporary, flags, 0o600)
     try:
         output_handle = os.fdopen(fd, "wb")
     except BaseException:
@@ -335,7 +352,13 @@ def _copy_png(handle, output, cap: int, chunk_size: int) -> tuple[int, str]:
         need = length + 4
         if written + 8 + need > cap:
             output.write(header)
-            return written + 8, "size cap hit"
+            written += 8
+            remaining_cap = cap - written
+            if remaining_cap > 0:
+                piece = handle.read(min(need, remaining_cap))
+                output.write(piece)
+                written += len(piece)
+            return written, "size cap hit"
         output.write(header)
         written += 8
         remaining = need
@@ -394,12 +417,15 @@ def _copy_zip(handle, output, cap: int, chunk_size: int) -> tuple[int, str]:
         if not chunk:
             break
         window = tail + chunk
-        index = window.find(b"PK\x05\x06")
         output.write(chunk)
         written += len(chunk)
-        if index != -1:
+        search_from = 0
+        while True:
+            index = window.find(b"PK\x05\x06", search_from)
+            if index == -1:
+                break
             record_at = start + written - len(window) + index
-            end = _zip_end(handle, record_at, start + cap)
+            end = _zip_end(handle, record_at, start + cap, start)
             if end is not None and end <= start + written:
                 output.truncate(end - start)
                 handle.seek(end)
@@ -413,11 +439,12 @@ def _copy_zip(handle, output, cap: int, chunk_size: int) -> tuple[int, str]:
                     written += len(piece)
                 if written == end - start:
                     return written, "footer found"
+            search_from = index + 1
         tail = window[-3:]
     return written, "size cap hit"
 
 
-def _zip_end(handle, record_at: int, limit: int) -> int | None:
+def _zip_end(handle, record_at: int, limit: int, archive_start: int) -> int | None:
     """Return the exclusive end offset of a ZIP EOCD record, if it fits."""
 
     current = handle.tell()
@@ -430,7 +457,91 @@ def _zip_end(handle, record_at: int, limit: int) -> int | None:
         end = record_at + 22 + comment_len
         if end > limit or end > _file_size(handle):
             return None
+        # A decoy ``PK\x05\x06`` inside member data can invent a comment
+        # length that still fits. The central-directory fields have to
+        # point back at a real directory, or at an empty archive.
+        disk = int.from_bytes(record[4:6], "little")
+        start_disk = int.from_bytes(record[6:8], "little")
+        entries_here = int.from_bytes(record[8:10], "little")
+        entries = int.from_bytes(record[10:12], "little")
+        cd_size = int.from_bytes(record[12:16], "little")
+        cd_offset = int.from_bytes(record[16:20], "little")
+        directory_end = record_at
+        if disk != 0 or start_disk != 0:
+            return None
+        if (
+            entries == 0xFFFF
+            or cd_size == 0xFFFFFFFF
+            or cd_offset == 0xFFFFFFFF
+        ):
+            zip64 = _zip64_directory(handle, record_at, archive_start)
+            if zip64 is None:
+                return None
+            entries, cd_size, cd_offset, directory_end = zip64
+        if entries == 0:
+            if entries_here != 0 or cd_size != 0 or cd_offset != 0:
+                return None
+            return end
+        # Offsets in the EOCD are relative to the start of the archive,
+        # which may itself sit inside a larger image. A digital signature
+        # record may sit between the directory and the end record.
+        directory_at = archive_start + cd_offset
+        if not _directory_reaches(handle, directory_at, cd_size, directory_end):
+            return None
+        handle.seek(directory_at)
+        signature = handle.read(4)
+        if signature != b"PK\x01\x02":
+            return None
         return end
+    finally:
+        handle.seek(current)
+
+
+def _directory_reaches(handle, directory_at: int, cd_size: int, directory_end: int) -> bool:
+    """True when the central directory ends at ``directory_end``.
+
+    A ZIP digital signature, ``PK\\x05\\x05``, may follow the directory.
+    """
+
+    classic_end = directory_at + cd_size
+    if classic_end == directory_end:
+        return True
+    if classic_end > directory_end:
+        return False
+    current = handle.tell()
+    try:
+        handle.seek(classic_end)
+        header = handle.read(6)
+        if len(header) < 6 or not header.startswith(b"PK\x05\x05"):
+            return False
+        signature_len = int.from_bytes(header[4:6], "little")
+        return classic_end + 6 + signature_len == directory_end
+    finally:
+        handle.seek(current)
+
+
+def _zip64_directory(
+    handle, record_at: int, archive_start: int
+) -> tuple[int, int, int, int] | None:
+    """Return ZIP64 entry count, directory size, directory offset, and directory end."""
+
+    if record_at < 20:
+        return None
+    current = handle.tell()
+    try:
+        handle.seek(record_at - 20)
+        locator = handle.read(20)
+        if len(locator) < 20 or not locator.startswith(b"PK\x06\x07"):
+            return None
+        zip64_at = archive_start + int.from_bytes(locator[8:16], "little")
+        handle.seek(zip64_at)
+        record = handle.read(56)
+        if len(record) < 56 or not record.startswith(b"PK\x06\x06"):
+            return None
+        entries = int.from_bytes(record[32:40], "little")
+        cd_size = int.from_bytes(record[40:48], "little")
+        cd_offset = int.from_bytes(record[48:56], "little")
+        return entries, cd_size, cd_offset, zip64_at
     finally:
         handle.seek(current)
 
@@ -454,6 +565,29 @@ def _file_size(handle) -> int:
     size = handle.tell()
     handle.seek(current)
     return size
+
+
+def _refuse_replacing_image(destination: Path, image: Path) -> None:
+    """Refuse a carved path that is the input image.
+
+    ``--out`` may be the directory that holds the image. With ``--force``,
+    a generated name that matches the image name would otherwise replace
+    the evidence.
+    """
+
+    try:
+        destination_info = destination.lstat()
+        image_info = image.lstat()
+    except FileNotFoundError:
+        if destination.resolve() == image.resolve():
+            raise UsageError(f"Refusing to replace the input image: {image}") from None
+        return
+    same_file = (
+        destination_info.st_dev == image_info.st_dev
+        and destination_info.st_ino == image_info.st_ino
+    )
+    if same_file or destination.resolve() == image.resolve():
+        raise UsageError(f"Refusing to replace the input image: {image}")
 
 
 def _is_inside(path: Path, parent: Path) -> bool:

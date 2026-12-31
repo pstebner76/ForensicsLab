@@ -113,13 +113,16 @@ def _parse_hash_set(text: str) -> tuple[dict[str, str], list[int]]:
         return {}, []
     first = raw_lines[content_indexes[0] - 1]
     if _looks_like_csv(first):
-        # Drop comment lines above the header so DictReader sees the header.
-        kept = [
-            line
-            for line in raw_lines
-            if not line.lstrip().startswith("#")
-        ]
-        return _parse_csv("\n".join(kept))
+        # Drop only the comment lines above the header. A later line that
+        # starts with # can be a quoted CSV field, and removing it would
+        # drop a real digest.
+        header_line = content_indexes[0]
+        kept = [raw_lines[header_line - 1]]
+        kept.extend(_csv_data_lines(raw_lines[header_line:]))
+        hashes, skipped = _parse_csv("\n".join(kept))
+        # DictReader counts from the header. Shift back to the file's lines.
+        shifted = [line + header_line - 1 for line in skipped]
+        return hashes, shifted
     hashes: dict[str, str] = {}
     skipped: list[int] = []
     for index in content_indexes:
@@ -155,6 +158,8 @@ def _parse_csv(text: str) -> tuple[dict[str, str], list[int]]:
     for line_number, row in enumerate(reader, start=2):
         found = False
         saw_value = False
+        saw_bad = False
+        pending: list[tuple[str, str]] = []
         for column in hash_columns:
             value = (row.get(column) or "").strip()
             if not value:
@@ -162,13 +167,45 @@ def _parse_csv(text: str) -> tuple[dict[str, str], list[int]]:
             saw_value = True
             classified = classify_hash(value)
             if classified is None:
+                saw_bad = True
                 continue
-            hash_type, digest = classified
-            hashes[digest] = hash_type
+            pending.append(classified)
             found = True
-        if saw_value and not found:
+        if saw_bad or (saw_value and not found):
             skipped.append(line_number)
+            continue
+        for hash_type, digest in pending:
+            hashes[digest] = hash_type
     return hashes, skipped
+
+
+def _csv_data_lines(lines: list[str]) -> list[str]:
+    """Keep CSV data lines, including quoted fields that start with ``#``.
+
+    A line whose first non-space character is ``#`` and that is not inside
+    a quoted field is a comment, not a hash row.
+    """
+
+    kept: list[str] = []
+    in_quotes = False
+    for line in lines:
+        if not in_quotes and line.lstrip().startswith("#"):
+            continue
+        kept.append(line)
+        in_quotes = _quoted_line_continues(line, in_quotes)
+    return kept
+
+
+def _quoted_line_continues(line: str, in_quotes: bool) -> bool:
+    index = 0
+    while index < len(line):
+        if line[index] == '"':
+            if in_quotes and index + 1 < len(line) and line[index + 1] == '"':
+                index += 2
+                continue
+            in_quotes = not in_quotes
+        index += 1
+    return in_quotes
 
 
 def build_index(hash_sets: list[HashSet]) -> dict[str, list[tuple[str, str, str]]]:

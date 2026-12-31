@@ -46,7 +46,13 @@ from forensicslab.carve import (
     refuse_report_inside_input,
 )
 from forensicslab.hashing import HASH_FIELDS, hash_paths
-from forensicslab.search import SEARCH_FIELDS, load_keywords, search_paths, search_summary
+from forensicslab.search import (
+    SEARCH_FIELDS,
+    load_keywords,
+    search_paths,
+    search_summary,
+    validate_search,
+)
 from forensicslab.hashsets import MATCH_FIELDS, build_index, load_hash_set, match_paths, match_summary
 from forensicslab.signatures import SIG_FIELDS, sig_paths, sig_summary
 from forensicslab.output import (
@@ -334,6 +340,16 @@ def main(argv: list[str] | None = None) -> int:
         keywords_path = None
         if args.command == "search":
             keywords, keywords_path = load_keywords(args.keywords or [], args.keywords_file)
+            encodings = ["utf-8", "utf-16le"]
+            if args.utf16be:
+                encodings.append("utf-16be")
+            validate_search(
+                keywords,
+                encodings,
+                args.case_sensitive,
+                args.regex,
+                args.sector_size,
+            )
     except UsageError as exc:
         _emit(sys.stderr, str(portable_text(f"error: {exc}")))
         return 2
@@ -377,13 +393,14 @@ def main(argv: list[str] | None = None) -> int:
             shown = ", ".join(examples[:5])
             _emit(
                 sys.stderr,
-                f"warning: skipped {skipped} malformed hash-set lines"
-                + (f" (for example {shown})" if shown else ""),
+                str(
+                    portable_text(
+                        f"warning: skipped {skipped} malformed hash-set lines"
+                        + (f" (for example {shown})" if shown else "")
+                    )
+                ),
             )
     elif args.command == "search":
-        encodings = ["utf-8", "utf-16le"]
-        if args.utf16be:
-            encodings.append("utf-16be")
         rows, read_errors = search_paths(
             list(found.files),
             reader,
@@ -516,9 +533,13 @@ def _run_carve(args: argparse.Namespace) -> int:
         )
     except UsageError as exc:
         _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        if reader.atime_warning:
+            _emit(sys.stderr, str(portable_text(reader.atime_warning)))
         return 2
     except OSError as exc:
         _emit(sys.stderr, f"error: {exc.strerror or exc}")
+        if reader.atime_warning:
+            _emit(sys.stderr, str(portable_text(reader.atime_warning)))
         return 1
 
     if reader.atime_warning:

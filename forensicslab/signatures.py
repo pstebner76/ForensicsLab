@@ -41,7 +41,7 @@ class Signature:
 _ZIP_EXTENSIONS = frozenset({
     "zip", "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm",
     "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "odt", "ods", "odp",
-    "jar", "apk", "epub",
+    "jar", "apk", "epub", "xlsb",
 })
 
 # Longer or more specific rules come first. RIFF is handled separately
@@ -156,10 +156,17 @@ def classify_mz(path: Path, reader: EvidenceReader) -> tuple[str, frozenset[str]
     if len(prefix) < 64:
         return "DOS", DOS_EXTENSIONS
     pe_offset = int.from_bytes(prefix[0x3C:0x40], "little")
-    if pe_offset < 0x40 or pe_offset > 1024 * 1024:
+    if pe_offset < 0x40:
         return "DOS", DOS_EXTENSIONS
-    header = _read_prefix(path, reader, pe_offset + 4)
-    if len(header) >= pe_offset + 4 and header[pe_offset:pe_offset + 4] == b"PE\0\0":
+    # Read only the four signature bytes. A PE header can sit past 1 MiB,
+    # and reading the whole prefix up to that offset is unnecessary.
+    handle = reader.open_handle(path)
+    try:
+        handle.seek(pe_offset)
+        signature = handle.read(4)
+    finally:
+        handle.close()
+    if signature == b"PE\0\0":
         return "PE", PE_EXTENSIONS
     return "DOS", DOS_EXTENSIONS
 
