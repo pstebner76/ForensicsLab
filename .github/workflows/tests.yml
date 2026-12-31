@@ -12,10 +12,11 @@ permissions:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12", "3.13"]
     steps:
       - name: Check out the repository
@@ -33,6 +34,7 @@ jobs:
         run: python -m pytest
 
       - name: Run every subcommand
+        shell: bash
         run: |
           printf '%s' abc > abc.txt
           forensicslab hash -f abc.txt

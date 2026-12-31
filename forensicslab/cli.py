@@ -22,6 +22,7 @@ returns.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -507,11 +508,13 @@ def main(argv: list[str] | None = None) -> int:
     except UnicodeEncodeError as exc:
         _emit(sys.stderr, f"error: Cannot encode output: {exc}")
         return 1
-    except BrokenPipeError:
-        # ``forensicslab hash -f a | head`` closes the pipe early. Without
-        # this handler Python prints a traceback during shutdown. Point
-        # stdout at devnull so that final flush has somewhere to go.
-        # The exit code is unchanged: a closed pipe is not a failed read.
+    except OSError as exc:
+        # ``forensicslab hash -f a | head`` closes the pipe early. On POSIX
+        # that is BrokenPipeError. On Windows the same close is often
+        # OSError EINVAL. Without this handler Python exits 120 during the
+        # shutdown flush. A closed pipe is not a failed read.
+        if not _closed_stdout(exc):
+            raise
         _silence_stdout()
     write_failed = False
     policy_refusal = False
@@ -624,7 +627,9 @@ def _run_carve(args: argparse.Namespace, argv: list[str] | None, started) -> int
         print()
         print(carve_summary(rows))
         sys.stdout.flush()
-    except BrokenPipeError:
+    except OSError as exc:
+        if not _closed_stdout(exc):
+            raise
         _silence_stdout()
 
     staged: list[tuple[Path, Path]] = []
@@ -706,7 +711,9 @@ def _run_report(args: argparse.Namespace) -> int:
     except UnicodeEncodeError as exc:
         _emit(sys.stderr, f"error: Cannot encode output: {exc}")
         console_failed = True
-    except BrokenPipeError:
+    except OSError as exc:
+        if not _closed_stdout(exc):
+            raise
         _silence_stdout()
 
     if out_dir is None:
@@ -782,6 +789,14 @@ def _emit(stream, message: str) -> None:
     encoding = getattr(stream, "encoding", None) or "utf-8"
     safe = message.encode(encoding, "backslashreplace").decode(encoding, "replace")
     print(safe, file=stream)
+
+
+def _closed_stdout(exc: OSError) -> bool:
+    """True when stdout failed because the reader closed the pipe."""
+
+    if isinstance(exc, BrokenPipeError):
+        return True
+    return exc.errno in {errno.EPIPE, errno.EINVAL}
 
 
 def _silence_stdout() -> None:
