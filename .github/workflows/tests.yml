@@ -38,4 +38,7 @@ jobs:
           forensicslab hash -f abc.txt
           forensicslab triage -f abc.txt
           forensicslab entropy -f abc.txt
+          forensicslab sig -f abc.txt
+          printf '%s\n' ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad > good.txt
+          forensicslab match -f abc.txt --good good.txt
           test "$(python triage.py abc.txt)" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
