@@ -54,10 +54,18 @@ from forensicslab.output import (
     portable_text,
     publish_staged,
     stage_csv,
-    stage_json,
     stage_json_document,
+    stage_text,
     write_console,
 )
+from forensicslab.provenance import (
+    build_provenance,
+    portable_provenance,
+    start_clock,
+    wrap_match,
+    wrap_rows,
+)
+from forensicslab.report import build_report, collect_json_paths, load_case
 from forensicslab.triage import TRIAGE_FIELDS, triage_paths
 
 EXAMPLES = """
@@ -70,6 +78,7 @@ examples:
   forensicslab match -d evidence/ --good known-good.txt --bad known-bad.txt
   forensicslab carve -f disk.dd --out carved/ --csv carved/
   forensicslab search -f disk.dd -k password --csv out/
+  forensicslab report -d out/ --case-file case.txt --out report/
   python triage.py suspicious.bin
 """.strip()
 
@@ -252,6 +261,60 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="Directory to write carve.json into.",
     )
+
+    report_parser = subcommands.add_parser(
+        "report",
+        help="Assemble a draft Markdown report from JSON outputs.",
+        description=(
+            "Read forensicslab JSON reports and write a draft examination "
+            "report. The draft organizes recorded facts and leaves examiner "
+            "notes blank. Input JSON files are opened read-only."
+        ),
+    )
+    report_parser.add_argument(
+        "-f",
+        "--file",
+        dest="files",
+        action="append",
+        metavar="PATH",
+        help="JSON report to include. Repeat the flag for another file.",
+    )
+    report_parser.add_argument(
+        "-d",
+        "--directory",
+        dest="directories",
+        action="append",
+        metavar="PATH",
+        help="Folder of JSON reports. Repeat the flag to add another folder.",
+    )
+    report_parser.add_argument(
+        "-r",
+        "--recursive",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enter subdirectories when reading a folder of JSON reports.",
+    )
+    report_parser.add_argument("--case-number", metavar="TEXT", help="Case number.")
+    report_parser.add_argument("--examiner", metavar="TEXT", help="Examiner name.")
+    report_parser.add_argument("--agency", metavar="TEXT", help="Agency name.")
+    report_parser.add_argument("--date", metavar="TEXT", help="Examination date.")
+    report_parser.add_argument(
+        "--evidence",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="Evidence item ID and description. Repeat the flag for another item.",
+    )
+    report_parser.add_argument(
+        "--case-file",
+        metavar="PATH",
+        help="Case metadata file. Text key: value lines, or a JSON object.",
+    )
+    report_parser.add_argument(
+        "--out",
+        metavar="DIR",
+        help="Directory to write report.md into.",
+    )
     return parser
 
 
@@ -306,8 +369,11 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    started = start_clock()
     if args.command == "carve":
-        return _run_carve(args)
+        return _run_carve(args, argv, started)
+    if args.command == "report":
+        return _run_report(args)
     try:
         files = [validate_file(value) for value in (args.files or [])]
         directories = [validate_directory(value) for value in (args.directories or [])]
@@ -447,18 +513,19 @@ def main(argv: list[str] | None = None) -> int:
         # hash.json beside it.
         if csv_dir is not None:
             staged.append(stage_csv(csv_dir, stem, rows, fields))
-        if json_dir is not None and args.command == "match":
-            skipped = sum(hash_set.skipped for hash_set in hash_sets)
-            document = {
-                "SkippedLines": skipped,
-                "Matches": [
-                    {field: portable_text(row[field]) for field in fields}
-                    for row in rows
-                ],
-            }
+        if json_dir is not None:
+            inputs = [str(path) for path in files] + [str(path) for path in directories]
+            provenance = portable_provenance(build_provenance(args.command, argv, inputs, started))
+            ordered = [
+                {field: portable_text(row[field]) for field in fields}
+                for row in rows
+            ]
+            if args.command == "match":
+                skipped = sum(hash_set.skipped for hash_set in hash_sets)
+                document = wrap_match(ordered, skipped, provenance)
+            else:
+                document = wrap_rows(ordered, provenance)
             staged.append(stage_json_document(json_dir, stem, document))
-        elif json_dir is not None:
-            staged.append(stage_json(json_dir, stem, rows, fields))
         publish_staged(staged)
         for _temporary, destination in staged:
             # The report is already on disk. A stderr encoding problem
@@ -490,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _run_carve(args: argparse.Namespace) -> int:
+def _run_carve(args: argparse.Namespace, argv: list[str] | None, started) -> int:
     """Run the carve command. The input image is never opened for writing."""
 
     reader = EvidenceReader()
@@ -541,7 +608,86 @@ def _run_carve(args: argparse.Namespace) -> int:
             staged.append(stage_csv(csv_dir, "carve", rows, CARVE_FIELDS))
         if json_dir is not None:
             refuse_output_alias(json_dir / "carve.json", [image])
-            staged.append(stage_json(json_dir, "carve", rows, CARVE_FIELDS))
+            provenance = portable_provenance(build_provenance("carve", argv, [str(image)], started))
+            ordered = [
+                {field: portable_text(row[field]) for field in CARVE_FIELDS}
+                for row in rows
+            ]
+            staged.append(stage_json_document(json_dir, "carve", wrap_rows(ordered, provenance)))
+        publish_staged(staged)
+        for _temporary, destination in staged:
+            _emit(sys.stderr, str(portable_text(f"Wrote {destination}")))
+    except UsageError as exc:
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        return 2
+    except OSError as exc:
+        _emit(sys.stderr, f"error: Cannot write output: {exc.strerror or exc}")
+        return 1
+    except BaseException:
+        discard_staged(staged)
+        raise
+    finally:
+        discard_staged(staged)
+    return 0
+
+
+def _run_report(args: argparse.Namespace) -> int:
+    """Assemble a draft report. Input JSON and the case file stay read-only."""
+
+    try:
+        json_paths = collect_json_paths(args.files or [], args.directories or [], args.recursive)
+        metadata, case_path = load_case(
+            args.case_file,
+            {
+                "case_number": args.case_number or "",
+                "examiner": args.examiner or "",
+                "agency": args.agency or "",
+                "date": args.date or "",
+                "evidence": list(args.evidence or []),
+            },
+        )
+        out_dir = None
+        if args.out:
+            out_dir = Path(args.out).expanduser().resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+    except UsageError as exc:
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        return 2
+    except OSError as exc:
+        _emit(sys.stderr, f"error: {exc.strerror or exc}")
+        return 1
+
+    reader = EvidenceReader()
+    try:
+        markdown = build_report(json_paths, metadata, reader)
+    except UsageError as exc:
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        return 2
+    except OSError as exc:
+        _emit(sys.stderr, f"error: {exc.strerror or exc}")
+        return 1
+
+    if reader.atime_warning:
+        _emit(sys.stderr, str(portable_text(reader.atime_warning)))
+    try:
+        print(markdown, end="")
+        sys.stdout.flush()
+    except UnicodeEncodeError as exc:
+        _emit(sys.stderr, f"error: Cannot encode output: {exc}")
+        return 1
+    except BrokenPipeError:
+        _silence_stdout()
+
+    if out_dir is None:
+        return 0
+
+    staged: list[tuple[Path, Path]] = []
+    try:
+        protected = list(json_paths)
+        if case_path is not None:
+            protected.append(case_path)
+        refuse_output_alias(out_dir / "report.md", protected)
+        staged.append(stage_text(out_dir, "report.md", markdown if markdown.endswith("\n") else markdown + "\n"))
         publish_staged(staged)
         for _temporary, destination in staged:
             _emit(sys.stderr, str(portable_text(f"Wrote {destination}")))

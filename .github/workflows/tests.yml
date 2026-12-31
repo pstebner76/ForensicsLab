@@ -44,4 +44,7 @@ jobs:
           printf 'xxxx\xff\xd8\xff\xe0jpeg\xff\xd9' > disk.dd
           forensicslab carve -f disk.dd --out carved
           forensicslab search -f abc.txt -k abc
+          forensicslab hash -f abc.txt --json out
+          forensicslab report -d out --case-number demo --out report
+          test -f report/report.md
           test "$(python triage.py abc.txt)" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

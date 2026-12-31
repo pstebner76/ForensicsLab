@@ -91,6 +91,7 @@ def test_malformed_hash_lines_are_counted(tmp_path, capsys):
     assert "skipped 2 malformed hash-set lines" in err
     assert ":2" in err
     payload = json.loads((tmp_path / "out" / "match.json").read_text(encoding="utf-8"))
+    assert payload["Provenance"]["Tool"] == "match"
     assert payload["SkippedLines"] == 2
     assert payload["Matches"][0]["Hash"] == ABC_SHA256
 

@@ -127,6 +127,18 @@ def write_json(
     return destination
 
 
+def stage_text(directory: Path, name: str, text: str) -> tuple[Path, Path]:
+    """Write one text file to a temp file. Return ``(temporary, destination)``."""
+
+    destination = directory / name
+
+    def write(handle) -> None:
+        handle.write(text)
+
+    temporary = _write_temp(directory, destination.name, "utf-8", write)
+    return temporary, destination
+
+
 def stage_json_document(directory: Path, stem: str, document: object) -> tuple[Path, Path]:
     """Write one JSON document to a temp file. Return ``(temporary, destination)``."""
 
