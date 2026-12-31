@@ -38,7 +38,14 @@ from forensicslab.evidence import (
     validate_file,
 )
 from forensicslab.hashing import HASH_FIELDS, hash_paths
-from forensicslab.output import write_console, write_csv, write_json
+from forensicslab.output import (
+    discard_staged,
+    portable_text,
+    publish_staged,
+    stage_csv,
+    stage_json,
+    write_console,
+)
 from forensicslab.triage import TRIAGE_FIELDS, triage_paths
 
 EXAMPLES = """
@@ -192,10 +199,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # Diagnostics go to stderr so a person can redirect stdout and still
     # have only the records in the redirect.
-    if reader.atime_warning:
-        print(reader.atime_warning, file=sys.stderr)
-    for note in found.notes:
-        print(note, file=sys.stderr)
+    try:
+        if reader.atime_warning:
+            print(portable_text(reader.atime_warning), file=sys.stderr)
+        for note in found.notes:
+            print(portable_text(note), file=sys.stderr)
+    except UnicodeEncodeError as exc:
+        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
+        return 1
 
     try:
         write_console(rows, fields)
@@ -208,32 +219,46 @@ def main(argv: list[str] | None = None) -> int:
         # stdout at devnull so that final flush has somewhere to go.
         # The exit code is unchanged: a closed pipe is not a failed read.
         _silence_stdout()
+    except UnicodeEncodeError as exc:
+        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
+        return 1
 
     write_failed = False
     policy_refusal = False
+    staged: list[tuple[Path, Path]] = []
     try:
         if csv_dir is not None:
             refuse_output_alias(csv_dir / f"{stem}.csv", found.files)
         if json_dir is not None:
             refuse_output_alias(json_dir / f"{stem}.json", found.files)
+        # Write every temp file before renaming any of them. A failure
+        # while writing JSON must not replace hash.csv and leave the old
+        # hash.json beside it.
         if csv_dir is not None:
-            written = write_csv(csv_dir, stem, rows, fields)
-            print(f"Wrote {written}", file=sys.stderr)
+            staged.append(stage_csv(csv_dir, stem, rows, fields))
         if json_dir is not None:
-            written = write_json(json_dir, stem, rows, fields)
-            print(f"Wrote {written}", file=sys.stderr)
+            staged.append(stage_json(json_dir, stem, rows, fields))
+        publish_staged(staged)
+        for _temporary, destination in staged:
+            print(portable_text(f"Wrote {destination}"), file=sys.stderr)
     except UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        discard_staged(staged)
+        print(portable_text(f"error: {exc}"), file=sys.stderr)
         policy_refusal = True
     except OSError as exc:
+        discard_staged(staged)
         print(f"error: Cannot write output: {exc.strerror or exc}", file=sys.stderr)
         write_failed = True
+    except UnicodeEncodeError as exc:
+        discard_staged(staged)
+        print(f"error: Cannot encode output: {exc}", file=sys.stderr)
+        return 1
     else:
         policy_refusal = False
 
     errors = list(found.errors) + list(read_errors)
     for error in errors:
-        print(f"error: {error}", file=sys.stderr)
+        print(portable_text(f"error: {error}"), file=sys.stderr)
     if policy_refusal:
         return 2
     if write_failed or errors:

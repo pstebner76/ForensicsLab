@@ -87,6 +87,21 @@ def test_hashing_does_not_change_bytes_mtime_or_ctime(tmp_path):
     assert after.st_mode == before.st_mode
 
 
+def test_symlink_swapped_in_after_the_path_was_accepted_is_refused(tmp_path):
+    target = tmp_path / "evidence.txt"
+    target.write_bytes(ABC)
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"do-not-read")
+    # The CLI accepted this path while it was a regular file. Replace it
+    # before the read. O_NOFOLLOW must refuse the new symlink.
+    target.unlink()
+    target.symlink_to(outside)
+    reader = EvidenceReader()
+    with pytest.raises(OSError):
+        list(reader.chunks(target))
+    assert outside.read_bytes() == b"do-not-read"
+
+
 def test_fifo_open_fails_instead_of_blocking(tmp_path):
     fifo = tmp_path / "pipe"
     os.mkfifo(fifo)
