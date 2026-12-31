@@ -210,6 +210,37 @@ KNOWN-BAD matches: 1
 Only matches are printed. A known-bad hit is labeled `known-bad`, and the
 summary line says `KNOWN-BAD matches`.
 
+### carve
+
+Scan a raw image, or any binary file, for JPEG, PNG, GIF, PDF, and ZIP
+headers and write each carved object to `--out`. The input is opened
+read-only and read in chunks, so a large image is not loaded into memory.
+`--out` must be empty unless `--force` is set, and it must not sit inside
+the input path.
+
+```bash
+forensicslab carve -f disk.dd --out carved/ --csv carved/ --types jpeg,png
+```
+
+```text
+OutputName: jpg_00000008.jpg
+Type: JPEG
+StartOffset: 8
+StartOffsetHex: 0x00000008
+EndOffset: 24
+EndOffsetHex: 0x00000018
+Size: 16
+MD5: ...
+SHA256: ...
+Ended: footer found
+
+Files carved: 1
+JPEG: 1
+```
+
+`EndOffset` is the first byte after the carved file. `Ended` is
+`footer found` or `size cap hit`. `--max-size` overrides the per-type cap.
+
 ### The original script
 
 `python triage.py <file>` still prints only a SHA-256 digest. That was the
