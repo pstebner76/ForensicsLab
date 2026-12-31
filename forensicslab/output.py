@@ -24,10 +24,10 @@ def ordered_rows(
     cell that an examiner might trust.
     """
 
-    return [{field: _portable_text(row[field]) for field in fields} for row in rows]
+    return [{field: portable_text(row[field]) for field in fields} for row in rows]
 
 
-def _portable_text(value: object) -> object:
+def portable_text(value: object) -> object:
     """Make a path safe to encode as UTF-8.
 
     POSIX allows filenames that are not UTF-8. Python represents those
@@ -73,6 +73,24 @@ def write_csv(
     non-ASCII path into the wrong columns.
     """
 
+    temporary, destination = stage_csv(directory, stem, rows, fields)
+    publish_staged([(temporary, destination)])
+    return destination
+
+
+def stage_csv(
+    directory: Path,
+    stem: str,
+    rows: Sequence[Mapping[str, object]],
+    fields: Sequence[str],
+) -> tuple[Path, Path]:
+    """Write the CSV to a temp file. Return ``(temporary, destination)``.
+
+    The destination is not replaced until :func:`publish_staged`. A failed
+    JSON write can then throw the temp CSV away and leave the previous
+    ``hash.csv`` in place.
+    """
+
     destination = directory / f"{stem}.csv"
     ordered = ordered_rows(rows, fields)
 
@@ -81,7 +99,8 @@ def write_csv(
         writer.writeheader()
         writer.writerows(ordered)
 
-    return _publish(directory, destination.name, "utf-8-sig", write)
+    temporary = _write_temp(directory, destination.name, "utf-8-sig", write)
+    return temporary, destination
 
 
 def write_json(
@@ -92,6 +111,19 @@ def write_json(
 ) -> Path:
     """Write ``<stem>.json`` as a list of objects and return that path."""
 
+    temporary, destination = stage_json(directory, stem, rows, fields)
+    publish_staged([(temporary, destination)])
+    return destination
+
+
+def stage_json(
+    directory: Path,
+    stem: str,
+    rows: Sequence[Mapping[str, object]],
+    fields: Sequence[str],
+) -> tuple[Path, Path]:
+    """Write the JSON to a temp file. Return ``(temporary, destination)``."""
+
     destination = directory / f"{stem}.json"
     ordered = ordered_rows(rows, fields)
     text = json.dumps(ordered, indent=2, ensure_ascii=False) + "\n"
@@ -99,23 +131,49 @@ def write_json(
     def write(handle) -> None:
         handle.write(text)
 
-    return _publish(directory, destination.name, "utf-8", write)
+    temporary = _write_temp(directory, destination.name, "utf-8", write)
+    return temporary, destination
 
 
-def _publish(directory: Path, name: str, encoding: str, write: Callable[[object], None]) -> Path:
-    """Write ``name`` via a new temp file, then rename it into place.
+def publish_staged(staged: Sequence[tuple[Path, Path]]) -> None:
+    """Rename every staged temp file onto its destination.
+
+    Both temps are written before either rename. A failure while writing
+    therefore leaves the previous CSV and JSON untouched. The renames
+    themselves are one file at a time: if the second rename fails, the
+    first report has already been replaced. That window is one syscall,
+    not the whole write.
+    """
+
+    try:
+        for temporary, destination in staged:
+            os.replace(temporary, destination)
+    except Exception:
+        discard_staged(staged)
+        raise
+
+
+def discard_staged(staged: Sequence[tuple[Path, Path]]) -> None:
+    """Remove temp files that were not renamed into place."""
+
+    for temporary, _destination in staged:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_temp(directory: Path, name: str, encoding: str, write: Callable[[object], None]) -> Path:
+    """Write ``name`` to a new temp file and return that temp path.
 
     The temp file is created with ``O_EXCL`` and ``O_NOFOLLOW``, so a
     symlink parked under the temp name is not followed and not truncated.
-    ``os.replace`` then swaps the directory entry. It does not open the
-    old path, so a symlink at ``name`` is replaced rather than followed.
+    ``os.replace`` later swaps the directory entry. It does not open the
+    old path, so a symlink at the destination is replaced rather than
+    followed.
 
     Callers still refuse that symlink up front. Replacing it would drop
     the link the analyst created, which is a surprising side effect even
     though the target file would survive.
     """
 
-    destination = directory / name
     temporary = directory / f".{name}.{os.getpid()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
@@ -132,8 +190,7 @@ def _publish(directory: Path, name: str, encoding: str, write: Callable[[object]
     try:
         with handle:
             write(handle)
-        os.replace(temporary, destination)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
-    return destination
+    return temporary

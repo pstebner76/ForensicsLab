@@ -198,7 +198,9 @@ before you look inside it.
   The report file itself is also refused when it is a symlink or the same
   inode as a file being read, so `hash.csv` cannot be a link onto evidence
   and cannot be the evidence file. The bytes are written to a new temp
-  file in the output directory and renamed into place.
+  file in the output directory and renamed into place. When both `--csv`
+  and `--json` are requested, both temp files are written before either
+  rename, so a failed write leaves the previous pair in place.
 - A symlink in the last component of `-f` or `-d` is refused. A symlink in
   an ancestor, such as macOS `/tmp`, is followed. That is ordinary path
   lookup, and refusing it would reject normal paths.

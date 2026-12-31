@@ -205,6 +205,18 @@ def test_report_symlink_does_not_truncate_its_target(tmp_path, capsys):
     assert not (output / "hash.csv").is_file() or (output / "hash.csv").is_symlink()
 
 
+def test_report_hard_link_to_evidence_is_refused(tmp_path, capsys):
+    evidence = tmp_path / "evidence.bin"
+    evidence.write_bytes(b"do-not-touch")
+    output = tmp_path / "out"
+    output.mkdir()
+    os.link(evidence, output / "hash.csv")
+    code = main(["hash", "-f", str(evidence), "--csv", str(output)])
+    assert code == 2
+    assert "Refusing to overwrite evidence file" in capsys.readouterr().err
+    assert evidence.read_bytes() == b"do-not-touch"
+
+
 def test_report_name_that_is_the_evidence_file_is_refused(tmp_path, capsys):
     folder = tmp_path / "case"
     folder.mkdir()
@@ -249,6 +261,83 @@ def test_non_utf8_filename_is_exported_as_utf8(tmp_path):
     assert "bad" in text
     payload = json.loads((output / "hash.json").read_text(encoding="utf-8"))
     assert payload[0]["SHA256"] == ABC_SHA256
+
+
+def test_failed_json_write_leaves_the_previous_csv(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "abc.txt"
+    target.write_bytes(ABC)
+    output = tmp_path / "out"
+    output.mkdir()
+    previous = output / "hash.csv"
+    previous.write_text("previous report\n", encoding="utf-8")
+
+    def fail_json(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("forensicslab.cli.stage_json", fail_json)
+    code = main(["hash", "-f", str(target), "--csv", str(output), "--json", str(output)])
+    assert code == 1
+    assert "Cannot write output" in capsys.readouterr().err
+    assert previous.read_text(encoding="utf-8") == "previous report\n"
+    assert not (output / "hash.json").exists()
+    leftovers = list(output.glob(".hash.csv.*.tmp"))
+    assert leftovers == []
+
+
+def test_output_directory_permission_error_is_exit_1(tmp_path, capsys):
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        pytest.skip("root ignores file mode bits")
+    target = tmp_path / "abc.txt"
+    target.write_bytes(ABC)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        code = main(["hash", "-f", str(target), "--csv", str(locked / "out")])
+    finally:
+        locked.chmod(0o755)
+    assert code == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_non_utf8_skip_note_does_not_crash(tmp_path, capsys):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "real.txt").write_bytes(ABC)
+    link = evidence / os.fsdecode(b"bad\xff.link")
+    try:
+        link.symlink_to(evidence / "real.txt")
+    except OSError:
+        pytest.skip("filesystem rejected a non-UTF-8 name")
+    assert main(["hash", "-d", str(evidence)]) == 0
+    captured = capsys.readouterr()
+    assert "Skipping symlink" in captured.err
+    assert "\\xff" in captured.err
+    assert ABC_SHA256 in captured.out
+
+
+def test_closed_stdout_pipe_exits_without_a_traceback(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    for index in range(40):
+        (evidence / f"file-{index:02d}.txt").write_bytes(ABC)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    reader = subprocess.Popen(
+        [sys.executable, "-m", "forensicslab", "hash", "-d", str(evidence)],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert reader.stdout is not None
+    assert reader.stderr is not None
+    reader.stdout.close()
+    stderr = reader.stderr.read().decode("utf-8", "replace")
+    code = reader.wait(timeout=10)
+    assert code == 0
+    assert "Traceback" not in stderr
+    assert "BrokenPipeError" not in stderr
 
 
 def test_unreadable_file_keeps_the_readable_sibling_and_exits_1(tmp_path, capsys):
