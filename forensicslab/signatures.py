@@ -16,7 +16,7 @@ from pathlib import Path
 
 from forensicslab.evidence import EvidenceReader, read_error_message
 
-SIG_FIELDS = ("FullPath", "FileName", "Extension", "DetectedType", "Mismatch")
+SIG_FIELDS = ("FullPath", "FileName", "Size", "Extension", "DetectedType", "Mismatch")
 
 # Enough for the longest signature below, and for a RIFF form type at byte 8.
 HEADER_SIZE = 32
@@ -37,6 +37,13 @@ class Signature:
     offset: int = 0
 
 
+# ZIP-based Office files, including macro-enabled and template variants.
+_ZIP_EXTENSIONS = frozenset({
+    "zip", "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm",
+    "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "odt", "ods", "odp",
+    "jar", "apk", "epub",
+})
+
 # Longer or more specific rules come first. RIFF is handled separately
 # because the type sits at byte 8, after the chunk size.
 SIGNATURES = (
@@ -54,14 +61,17 @@ SIGNATURES = (
     Signature("GZ", b"\x1f\x8b", frozenset({"gz", "tgz"})),
     Signature("BZ2", b"BZh", frozenset({"bz2", "tbz", "tbz2"})),
     Signature("XZ", b"\xfd7zXZ\x00", frozenset({"xz", "txz"})),
-    Signature("ZIP", b"PK\x03\x04", frozenset({"zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "apk", "epub"})),
-    Signature("ZIP", b"PK\x05\x06", frozenset({"zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "apk", "epub"})),
-    Signature("ZIP", b"PK\x07\x08", frozenset({"zip", "docx", "xlsx", "pptx", "odt", "ods", "odp", "jar", "apk", "epub"})),
+    Signature("ZIP", b"PK\x03\x04", _ZIP_EXTENSIONS),
+    Signature("ZIP", b"PK\x05\x06", _ZIP_EXTENSIONS),
+    Signature("ZIP", b"PK\x07\x08", _ZIP_EXTENSIONS),
     Signature("BMP", b"BM", frozenset({"bmp"})),
     Signature("TIFF", b"II*\x00", frozenset({"tif", "tiff"})),
     Signature("TIFF", b"MM\x00*", frozenset({"tif", "tiff"})),
-    Signature("PE", b"MZ", frozenset({"exe", "dll", "sys", "scr", "ocx", "cpl", "drv"})),
+    Signature("DOS", b"MZ", frozenset({"exe", "com"})),
 )
+
+PE_EXTENSIONS = frozenset({"exe", "dll", "sys", "scr", "ocx", "cpl", "drv"})
+DOS_EXTENSIONS = frozenset({"exe", "com"})
 
 RIFF_TYPES = {
     b"WEBP": ("WEBP", frozenset({"webp"})),
@@ -75,7 +85,7 @@ KNOWN_EXTENSIONS = frozenset(
     extension
     for signature in SIGNATURES
     for extension in signature.extensions
-).union(*(extensions for _name, extensions in RIFF_TYPES.values()))
+).union(*(extensions for _name, extensions in RIFF_TYPES.values())).union(PE_EXTENSIONS).union(DOS_EXTENSIONS)
 
 
 def extension_of(path: Path) -> str:
@@ -134,15 +144,48 @@ def read_header(path: Path, reader: EvidenceReader) -> bytes:
     return header[:HEADER_SIZE]
 
 
+def classify_mz(path: Path, reader: EvidenceReader) -> tuple[str, frozenset[str]]:
+    """Return PE or DOS for a file that starts with ``MZ``.
+
+    A Windows PE file stores the offset of ``PE\\0\\0`` at byte 0x3C. An
+    ``MZ`` file without that signature is reported as DOS. ``.exe`` is
+    accepted for both. ``.com`` is accepted for DOS only.
+    """
+
+    prefix = _read_prefix(path, reader, 64)
+    if len(prefix) < 64:
+        return "DOS", DOS_EXTENSIONS
+    pe_offset = int.from_bytes(prefix[0x3C:0x40], "little")
+    if pe_offset < 0x40 or pe_offset > 1024 * 1024:
+        return "DOS", DOS_EXTENSIONS
+    header = _read_prefix(path, reader, pe_offset + 4)
+    if len(header) >= pe_offset + 4 and header[pe_offset:pe_offset + 4] == b"PE\0\0":
+        return "PE", PE_EXTENSIONS
+    return "DOS", DOS_EXTENSIONS
+
+
+def _read_prefix(path: Path, reader: EvidenceReader, size: int) -> bytes:
+    data = b""
+    for chunk in reader.chunks(path):
+        data += chunk
+        if len(data) >= size:
+            break
+    return data[:size]
+
+
 def sig_file(path: Path, reader: EvidenceReader) -> dict[str, object]:
     """Build one signature row for a regular file."""
 
     header = read_header(path, reader)
-    detected, allowed = sniff(header)
+    if header.startswith(b"MZ"):
+        detected, allowed = classify_mz(path, reader)
+    else:
+        detected, allowed = sniff(header)
     extension = extension_of(path)
     return {
         "FullPath": str(path),
         "FileName": path.name,
+        "Size": path.lstat().st_size,
         "Extension": extension,
         "DetectedType": detected,
         "Mismatch": mismatch_for(extension, detected, allowed),

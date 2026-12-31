@@ -53,6 +53,9 @@ class HashSet:
     name: str
     kind: str
     hashes: dict[str, str]
+    path: Path
+    skipped: int
+    skipped_lines: tuple[int, ...]
 
 
 def classify_hash(token: str) -> tuple[str, str] | None:
@@ -85,27 +88,49 @@ def load_hash_set(path: Path, kind: str) -> HashSet:
     except UnicodeError as exc:
         raise UsageError(f"Cannot read hash set {path}: {exc}") from None
 
-    hashes = _parse_hash_set(text)
+    hashes, skipped_lines = _parse_hash_set(text)
     if not hashes:
         raise UsageError(f"Hash set contains no MD5, SHA-1, or SHA-256 digests: {path}")
-    return HashSet(name=path.name, kind=kind, hashes=hashes)
+    resolved = path.resolve()
+    return HashSet(
+        name=str(resolved),
+        kind=kind,
+        hashes=hashes,
+        path=resolved,
+        skipped=len(skipped_lines),
+        skipped_lines=tuple(skipped_lines[:5]),
+    )
 
 
-def _parse_hash_set(text: str) -> dict[str, str]:
-    lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-    if not lines:
-        return {}
-    if _looks_like_csv(lines[0]):
-        return _parse_csv(text)
+def _parse_hash_set(text: str) -> tuple[dict[str, str], list[int]]:
+    raw_lines = text.splitlines()
+    content_indexes = [
+        index
+        for index, line in enumerate(raw_lines, start=1)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not content_indexes:
+        return {}, []
+    first = raw_lines[content_indexes[0] - 1]
+    if _looks_like_csv(first):
+        # Drop comment lines above the header so DictReader sees the header.
+        kept = [
+            line
+            for line in raw_lines
+            if not line.lstrip().startswith("#")
+        ]
+        return _parse_csv("\n".join(kept))
     hashes: dict[str, str] = {}
-    for line in lines:
-        token = line.split()[0]
+    skipped: list[int] = []
+    for index in content_indexes:
+        token = raw_lines[index - 1].split()[0]
         classified = classify_hash(token)
         if classified is None:
+            skipped.append(index)
             continue
         hash_type, digest = classified
         hashes[digest] = hash_type
-    return hashes
+    return hashes, skipped
 
 
 def _looks_like_csv(header: str) -> bool:
@@ -115,24 +140,35 @@ def _looks_like_csv(header: str) -> bool:
     return any(column in _HEADER_NAMES for column in columns)
 
 
-def _parse_csv(text: str) -> dict[str, str]:
+def _parse_csv(text: str) -> tuple[dict[str, str], list[int]]:
     reader = csv.DictReader(io.StringIO(text))
     if reader.fieldnames is None:
-        return {}
+        return {}, []
     hash_columns = [
         name
         for name in reader.fieldnames
         if name is not None and name.strip().lower() in _HEADER_NAMES
     ]
     hashes: dict[str, str] = {}
-    for row in reader:
+    skipped: list[int] = []
+    # Line 1 is the header after leading comments were removed.
+    for line_number, row in enumerate(reader, start=2):
+        found = False
+        saw_value = False
         for column in hash_columns:
-            classified = classify_hash(row.get(column) or "")
+            value = (row.get(column) or "").strip()
+            if not value:
+                continue
+            saw_value = True
+            classified = classify_hash(value)
             if classified is None:
                 continue
             hash_type, digest = classified
             hashes[digest] = hash_type
-    return hashes
+            found = True
+        if saw_value and not found:
+            skipped.append(line_number)
+    return hashes, skipped
 
 
 def build_index(hash_sets: list[HashSet]) -> dict[str, list[tuple[str, str, str]]]:
