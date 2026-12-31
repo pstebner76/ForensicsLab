@@ -22,6 +22,7 @@ returns.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -515,6 +516,10 @@ def main(argv: list[str] | None = None) -> int:
             staged.append(stage_csv(csv_dir, stem, rows, fields))
         if json_dir is not None:
             inputs = [str(path) for path in files] + [str(path) for path in directories]
+            if args.command == "match":
+                inputs.extend(str(hash_set.path) for hash_set in hash_sets)
+            if args.command == "search" and keywords_path is not None:
+                inputs.append(str(keywords_path))
             provenance = portable_provenance(build_provenance(args.command, argv, inputs, started))
             ordered = [
                 {field: portable_text(row[field]) for field in fields}
@@ -635,7 +640,6 @@ def _run_report(args: argparse.Namespace) -> int:
     """Assemble a draft report. Input JSON and the case file stay read-only."""
 
     try:
-        json_paths = collect_json_paths(args.files or [], args.directories or [], args.recursive)
         metadata, case_path = load_case(
             args.case_file,
             {
@@ -646,6 +650,11 @@ def _run_report(args: argparse.Namespace) -> int:
                 "evidence": list(args.evidence or []),
             },
         )
+        json_paths = collect_json_paths(args.files or [], args.directories or [], args.recursive)
+        if case_path is not None:
+            json_paths = [path for path in json_paths if path.resolve() != case_path]
+            if not json_paths:
+                raise UsageError("Provide at least one JSON report with -f or -d.")
         out_dir = None
         if args.out:
             out_dir = Path(args.out).expanduser().resolve()
@@ -669,23 +678,25 @@ def _run_report(args: argparse.Namespace) -> int:
 
     if reader.atime_warning:
         _emit(sys.stderr, str(portable_text(reader.atime_warning)))
+    console_failed = False
     try:
         print(markdown, end="")
         sys.stdout.flush()
     except UnicodeEncodeError as exc:
         _emit(sys.stderr, f"error: Cannot encode output: {exc}")
-        return 1
+        console_failed = True
     except BrokenPipeError:
         _silence_stdout()
 
     if out_dir is None:
-        return 0
+        return 1 if console_failed else 0
 
     staged: list[tuple[Path, Path]] = []
     try:
         protected = list(json_paths)
         if case_path is not None:
             protected.append(case_path)
+        protected.extend(_evidence_paths_from_reports(json_paths, reader))
         refuse_output_alias(out_dir / "report.md", protected)
         staged.append(stage_text(out_dir, "report.md", markdown if markdown.endswith("\n") else markdown + "\n"))
         publish_staged(staged)
@@ -702,7 +713,39 @@ def _run_report(args: argparse.Namespace) -> int:
         raise
     finally:
         discard_staged(staged)
-    return 0
+    return 1 if console_failed else 0
+
+
+def _evidence_paths_from_reports(json_paths: list[Path], reader: EvidenceReader) -> list[Path]:
+    """Return evidence paths named in the JSON reports, when those files exist."""
+
+    found: list[Path] = []
+    for path in json_paths:
+        handle = reader.open_handle(path)
+        try:
+            raw = handle.read()
+        finally:
+            handle.close()
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError):
+            continue
+        rows = []
+        if isinstance(payload, list):
+            rows = payload
+        elif isinstance(payload, dict):
+            rows = payload.get("Rows") or payload.get("Matches") or []
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            value = row.get("FullPath")
+            if isinstance(value, str) and value:
+                candidate = Path(value)
+                if candidate.exists():
+                    found.append(candidate)
+    return found
 
 
 def _emit(stream, message: str) -> None:

@@ -277,9 +277,11 @@ Assemble a draft examination report from JSON outputs. The draft organizes
 recorded facts. It does not interpret them. Each findings section ends with
 an examiner-notes placeholder. Missing case metadata is written as a TODO.
 
-JSON written by the other commands includes a provenance block: tool name,
-version, command line, start and end times, host OS, and input paths. The
-report command still reads an older JSON file that is only a list of rows.
+JSON written by the other commands is an object with a `Provenance` block
+and a `Rows` list, or `Matches` for `match`. The provenance block records
+the tool name, version, command line, start and end times, host OS, and
+input paths. The report command still reads an older JSON file that is
+only a list of rows.
 
 ```bash
 forensicslab hash -f disk.dd --json out/

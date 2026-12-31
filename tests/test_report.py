@@ -210,6 +210,54 @@ def test_report_refuses_to_overwrite_an_input_json(tmp_path, capsys):
     assert source.read_text(encoding="utf-8") == original
 
 
+def test_match_md5_is_not_labeled_sha256(tmp_path, capsys):
+    report = tmp_path / "match.json"
+    _write_json(
+        report,
+        {
+            "Provenance": _provenance("match", "forensicslab match -f a.bin --bad bad.txt"),
+            "SkippedLines": 2,
+            "Matches": [
+                {
+                    "FullPath": "/case/a.bin",
+                    "FileName": "a.bin",
+                    "Size": 3,
+                    "HashType": "MD5",
+                    "Hash": "a" * 32,
+                    "SetName": "bad.txt",
+                    "SetKind": "known-bad",
+                }
+            ],
+        },
+    )
+    assert main(["report", "-f", str(report)]) == 0
+    text = capsys.readouterr().out
+    integrity = text.split("## Evidence and integrity", 1)[1].split("## Tools used", 1)[0]
+    assert "a" * 32 not in integrity
+    assert "Malformed hash-set lines skipped: 2" in text
+
+
+def test_report_refuses_to_overwrite_evidence_named_in_json(tmp_path, capsys):
+    evidence = tmp_path / "report.md"
+    evidence.write_bytes(b"evidence-bytes")
+    report = tmp_path / "hash.json"
+    _write_json(report, [{"FullPath": str(evidence), "Size": 14, "SHA256": "c" * 64}])
+    code = main(["report", "-f", str(report), "--out", str(tmp_path)])
+    assert code == 2
+    assert "Refusing to overwrite input file" in capsys.readouterr().err
+    assert evidence.read_bytes() == b"evidence-bytes"
+
+
+def test_invalid_case_file_exits_2(tmp_path, capsys):
+    report = tmp_path / "hash.json"
+    _write_json(report, [{"FullPath": "/case/a.bin", "Size": 1, "SHA256": "c" * 64}])
+    case = tmp_path / "case.json"
+    case.write_bytes(b"\xff\xfe not utf-8")
+    code = main(["report", "-f", str(report), "--case-file", str(case)])
+    assert code == 2
+    assert "error:" in capsys.readouterr().err
+
+
 def test_report_escapes_markdown_and_control_characters(tmp_path, capsys):
     report = tmp_path / "hash.json"
     _write_json(

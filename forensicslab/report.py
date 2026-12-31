@@ -206,7 +206,9 @@ def _integrity_section(loaded: list[dict[str, object]]) -> list[str]:
         if command not in {"hash", "triage", "match"}:
             continue
         for row in item["rows"]:
-            digest = row.get("SHA256") or row.get("Hash") or ""
+            digest = row.get("SHA256") or ""
+            if not digest and str(row.get("HashType", "")).upper() == "SHA256":
+                digest = row.get("Hash") or ""
             lines.append(
                 "| "
                 + " | ".join(
@@ -276,6 +278,10 @@ def _command_section(command: str, items: list[dict[str, object]]) -> list[str]:
     elif command == "match":
         good = [row for row in rows if str(row.get("SetKind", "")) == "known-good"]
         bad = [row for row in rows if str(row.get("SetKind", "")) == "known-bad"]
+        skipped = sum(int(item.get("skipped") or 0) for item in items)
+        if skipped:
+            lines.append(f"Malformed hash-set lines skipped: {skipped}")
+            lines.append("")
         lines.extend(["Known-good matches:", ""])
         lines.extend(_table(good, ("FullPath", "HashType", "Hash", "SetName", "SetKind")))
         lines.extend(["", "Known-bad matches:", ""])
@@ -345,7 +351,7 @@ def _table(rows: list[dict[str, object]], fields: tuple[str, ...]) -> list[str]:
     if not rows:
         return ["No rows were recorded."]
     lines = [
-        "| " + " | ".join(fields) + " |",
+        "| " + " | ".join(markdown_cell(field) for field in fields) + " |",
         "| " + " | ".join("---" for _ in fields) + " |",
     ]
     for row in rows:
@@ -388,22 +394,26 @@ def _load_json(path: Path, reader: EvidenceReader) -> dict[str, object]:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise UsageError(f"Cannot read JSON report {path}: {exc}") from None
-    command, rows, provenance = _split_payload(path, payload)
+    command, rows, provenance, skipped = _split_payload(path, payload)
     return {
         "path": str(path),
         "sha256": digest,
         "command": command,
         "rows": rows,
         "provenance": provenance,
+        "skipped": skipped,
     }
 
 
-def _split_payload(path: Path, payload: object) -> tuple[str, list[dict[str, object]], dict[str, object]]:
+def _split_payload(
+    path: Path, payload: object
+) -> tuple[str, list[dict[str, object]], dict[str, object], int]:
     provenance: dict[str, object] = {}
     rows: list[dict[str, object]] = []
+    skipped = 0
     command = path.stem
     if isinstance(payload, list):
-        rows = [row for row in payload if isinstance(row, dict)]
+        rows = _object_rows(path, payload)
     elif isinstance(payload, dict):
         raw_provenance = payload.get("Provenance")
         if isinstance(raw_provenance, dict):
@@ -411,20 +421,41 @@ def _split_payload(path: Path, payload: object) -> tuple[str, list[dict[str, obj
             if provenance.get("Tool"):
                 command = str(provenance["Tool"])
         if isinstance(payload.get("Rows"), list):
-            rows = [row for row in payload["Rows"] if isinstance(row, dict)]
+            rows = _object_rows(path, payload["Rows"])
         elif isinstance(payload.get("Matches"), list):
-            rows = [row for row in payload["Matches"] if isinstance(row, dict)]
+            rows = _object_rows(path, payload["Matches"])
             command = str(provenance.get("Tool") or "match")
-        elif not provenance:
-            # A future command may write one object. Keep its fields as one row.
-            rows = [payload]
+            skipped = int(payload.get("SkippedLines") or 0)
+        else:
+            # A future command may write one object, with or without provenance.
+            row = {key: value for key, value in payload.items() if key != "Provenance"}
+            if row:
+                rows = [row]
     else:
         raise UsageError(f"JSON report is not an object or a list: {path}")
-    return command, rows, provenance
+    return command, rows, provenance, skipped
+
+
+def _object_rows(path: Path, payload: list[object]) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for index, row in enumerate(payload):
+        if not isinstance(row, dict):
+            raise UsageError(f"JSON report {path} has a non-object row at index {index}.")
+        rows.append(row)
+    return rows
 
 
 def _parse_case_file(path: Path) -> dict[str, object]:
-    text = path.read_text(encoding="utf-8-sig")
+    reader = EvidenceReader()
+    handle = reader.open_handle(path)
+    try:
+        raw = handle.read()
+    finally:
+        handle.close()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise UsageError(f"Cannot read case file {path}: {exc}") from None
     stripped = text.lstrip()
     if stripped.startswith("{"):
         try:
@@ -436,6 +467,8 @@ def _parse_case_file(path: Path) -> dict[str, object]:
         evidence = payload.get("evidence") or payload.get("Evidence") or []
         if isinstance(evidence, str):
             evidence = [evidence]
+        elif not isinstance(evidence, list):
+            raise UsageError(f"Case file evidence must be a string or a list: {path}")
         return {
             "case_number": str(payload.get("case_number") or payload.get("CaseNumber") or ""),
             "examiner": str(payload.get("examiner") or payload.get("Examiner") or ""),
@@ -471,8 +504,8 @@ def _json_files(root: Path, recursive: bool) -> list[Path]:
     for entry in entries:
         try:
             info = entry.lstat()
-        except OSError:
-            continue
+        except OSError as exc:
+            raise UsageError(f"Cannot read report directory entry {entry}: {exc}") from None
         if stat.S_ISLNK(info.st_mode):
             continue
         if stat.S_ISDIR(info.st_mode) and recursive:
