@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from forensicslab.cli import main
 from forensicslab.hashsets import load_hash_set
 from forensicslab.output import portable_text

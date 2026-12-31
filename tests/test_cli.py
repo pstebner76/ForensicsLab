@@ -194,8 +194,13 @@ def test_triage_and_entropy_subcommands(tmp_path, capsys):
         assert row["CreationTimeUtc"] != ""
         assert row["MetadataChangeTimeUtc"] == ""
     else:
-        assert row["CreationTimeUtc"] == ""
+        # Linux and macOS label ctime as metadata change. macOS also has a
+        # birth time, which fills CreationTimeUtc. Linux usually does not.
         assert row["MetadataChangeTimeUtc"] != ""
+        if hasattr(target.stat(), "st_birthtime") or hasattr(target.stat(), "st_birthtime_ns"):
+            assert row["CreationTimeUtc"] != ""
+        else:
+            assert row["CreationTimeUtc"] == ""
 
     assert main(["entropy", "-f", str(target), "--json", str(output)]) == 0
     entropy_out = capsys.readouterr().out

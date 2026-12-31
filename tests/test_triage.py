@@ -92,6 +92,13 @@ def test_triage_reports_size_and_the_clocks_stat_actually_has(tmp_path):
         assert row["MetadataChangeTimeUtc"] == ""
     else:
         assert row["MetadataChangeTimeUtc"] == format_timestamp_ns(after.st_ctime_ns)
-        assert row["CreationTimeUtc"] == ""
+        birth_ns = getattr(after, "st_birthtime_ns", None)
+        if birth_ns is None:
+            birth = getattr(after, "st_birthtime", None)
+            birth_ns = None if birth is None else int(birth * 1_000_000_000)
+        if birth_ns is None:
+            assert row["CreationTimeUtc"] == ""
+        else:
+            assert row["CreationTimeUtc"] == format_timestamp_ns(int(birth_ns))
     assert after.st_mtime_ns == before.st_mtime_ns
     assert target.read_bytes() == b"hello"

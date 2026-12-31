@@ -459,7 +459,11 @@ def _opened_regular_file(fd: int) -> BinaryIO:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise OSError(errno.EINVAL, "Not a regular file")
-        if hasattr(os, "set_blocking"):
+        if hasattr(os, "O_NONBLOCK") and hasattr(os, "set_blocking"):
+            # Restore blocking reads after the POSIX O_NONBLOCK open.
+            # Windows exposes os.set_blocking, but it rejects a regular-file
+            # descriptor with WinError 87, and this open never set O_NONBLOCK
+            # there because that flag is absent.
             os.set_blocking(fd, True)
         return os.fdopen(fd, "rb")
     except Exception:
