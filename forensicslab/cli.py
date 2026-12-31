@@ -38,6 +38,8 @@ from forensicslab.evidence import (
     validate_file,
 )
 from forensicslab.hashing import HASH_FIELDS, hash_paths
+from forensicslab.hashsets import MATCH_FIELDS, build_index, load_hash_set, match_paths, match_summary
+from forensicslab.signatures import SIG_FIELDS, sig_paths, sig_summary
 from forensicslab.output import (
     discard_staged,
     portable_text,
@@ -54,6 +56,8 @@ examples:
   forensicslab hash -d evidence/ --csv out/ --json out/
   forensicslab triage -d evidence/ --csv out/
   forensicslab entropy -f suspicious.bin --csv out/
+  forensicslab sig -d evidence/ --csv out/
+  forensicslab match -d evidence/ --good known-good.txt --bad known-bad.txt
   python triage.py suspicious.bin
 """.strip()
 
@@ -104,7 +108,42 @@ def build_parser() -> argparse.ArgumentParser:
             "score as very-high."
         ),
     )
-    for subparser in (hash_parser, triage_parser, entropy_parser):
+    sig_parser = subcommands.add_parser(
+        "sig",
+        help="Compare each file's extension with its magic bytes.",
+        description=(
+            "Read the first bytes of each file and name the type those bytes "
+            "match. Mismatch is yes when the extension does not fit that type, "
+            "or when a known extension claims a type the bytes do not support. "
+            "A .docx file is a ZIP archive, so that pair is not a mismatch. "
+            "triage does not sniff types; this command owns the signature table."
+        ),
+    )
+    match_parser = subcommands.add_parser(
+        "match",
+        help="Compare file hashes with known-good and known-bad hash sets.",
+        description=(
+            "Hash each file once, then look the digests up in the hash sets "
+            "you pass with --good and --bad. A set may be one hash per line, "
+            "an md5sum-style line, or a CSV with an MD5, SHA-1, or SHA-256 "
+            "column. The hash type is detected from the digest length."
+        ),
+    )
+    match_parser.add_argument(
+        "--good",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Known-good hash set. Repeat the flag for another set.",
+    )
+    match_parser.add_argument(
+        "--bad",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Known-bad hash set. Repeat the flag for another set.",
+    )
+    for subparser in (hash_parser, triage_parser, entropy_parser, sig_parser, match_parser):
         _add_common_arguments(subparser)
     return parser
 
@@ -172,6 +211,16 @@ def main(argv: list[str] | None = None) -> int:
             prepare_output_directory(args.json, directories) if args.json else None
         )
         found = scan(files, directories, recursive=args.recursive)
+        hash_sets = []
+        if args.command == "match":
+            good_sets = args.good or []
+            bad_sets = args.bad or []
+            if not good_sets and not bad_sets:
+                raise UsageError("Provide at least one --good or --bad hash set.")
+            for value in good_sets:
+                hash_sets.append(load_hash_set(Path(value).expanduser(), "known-good"))
+            for value in bad_sets:
+                hash_sets.append(load_hash_set(Path(value).expanduser(), "known-bad"))
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -181,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     reader = EvidenceReader()
+    summary = ""
     if args.command == "hash":
         rows, read_errors = hash_paths(list(found.files), reader)
         fields = HASH_FIELDS
@@ -193,6 +243,18 @@ def main(argv: list[str] | None = None) -> int:
         rows, read_errors = entropy_paths(list(found.files), reader)
         fields = ENTROPY_FIELDS
         stem = "entropy"
+    elif args.command == "sig":
+        rows, read_errors = sig_paths(list(found.files), reader)
+        fields = SIG_FIELDS
+        stem = "sig"
+        summary = sig_summary(rows)
+    elif args.command == "match":
+        rows, read_errors, hashed = match_paths(
+            list(found.files), reader, build_index(hash_sets)
+        )
+        fields = MATCH_FIELDS
+        stem = "match"
+        summary = match_summary(rows, hashed)
     else:
         print(f"error: Unknown command {args.command}", file=sys.stderr)
         return 2
@@ -205,7 +267,13 @@ def main(argv: list[str] | None = None) -> int:
         _emit(sys.stderr, str(portable_text(note)))
 
     try:
-        write_console(rows, fields)
+        if args.command == "match" and not rows:
+            print("No matches.")
+        else:
+            write_console(rows, fields)
+        if summary:
+            print()
+            print(summary)
         # stdout is block-buffered when it is not a terminal. Flush before the
         # stderr "Wrote" lines so the records stay above those lines in a log.
         sys.stdout.flush()

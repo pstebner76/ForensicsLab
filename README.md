@@ -157,6 +157,59 @@ Band: low
 places. Bands: below 1 very-low, below 4 low, below 6.5 moderate, below
 7.5 high, otherwise very-high.
 
+### sig
+
+Compare each file's extension with the type in its first bytes. `triage`
+does not sniff file types; this command does. A `.docx` file is a ZIP
+archive, so that pair is not a mismatch. A JPEG named `.txt` is.
+
+```bash
+forensicslab sig -d evidence/ --csv out/
+```
+
+```text
+FullPath: /case/evidence/photo.txt
+FileName: photo.txt
+Extension: txt
+DetectedType: JPEG
+Mismatch: yes
+
+Files checked: 1
+Mismatches: 1
+Unknown type: 0
+```
+
+The summary is printed on the console only. The CSV has one row per file.
+
+### match
+
+Hash each file once, then look the digests up in hash sets. `--good` and
+`--bad` can be repeated. A set may be one hash per line, an
+`md5sum`-style `hash  filename` line, or a CSV with an `MD5`, `SHA-1`,
+or `SHA-256` column. The hash type comes from the digest length, and the
+comparison ignores case.
+
+```bash
+forensicslab match -d evidence/ --good known-good.txt --bad known-bad.csv --csv out/
+```
+
+```text
+FullPath: /case/evidence/abc.txt
+FileName: abc.txt
+Size: 3
+HashType: SHA256
+Hash: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+SetName: known-bad.csv
+SetKind: known-bad
+
+Files hashed: 1
+Known-good matches: 0
+KNOWN-BAD matches: 1
+```
+
+Only matches are printed. A known-bad hit is labeled `known-bad`, and the
+summary line says `KNOWN-BAD matches`.
+
 ### The original script
 
 `python triage.py <file>` still prints only a SHA-256 digest. That was the
