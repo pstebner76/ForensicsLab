@@ -41,4 +41,6 @@ jobs:
           forensicslab sig -f abc.txt
           printf '%s\n' ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad > good.txt
           forensicslab match -f abc.txt --good good.txt
+          printf 'xxxx\xff\xd8\xff\xe0jpeg\xff\xd9' > disk.dd
+          forensicslab carve -f disk.dd --out carved
           test "$(python triage.py abc.txt)" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

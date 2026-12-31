@@ -286,6 +286,20 @@ class EvidenceReader:
         finally:
             handle.close()
 
+    def open_handle(self, path: Path) -> BinaryIO:
+        """Open a regular file read-only and leave it open for the caller.
+
+        Carving needs to seek. ``chunks`` always reads forward and closes
+        the file, so it cannot jump back to a header. The caller must close
+        the handle. The same read-only flags and atime warning apply.
+        """
+
+        _require_regular_file(path, follow_symlinks=self.follow_symlinks)
+        handle, preserved = _open_read_only(path, follow_symlinks=self.follow_symlinks)
+        if not preserved and self.atime_warning is None:
+            self.atime_warning = ATIME_WARNING
+        return handle
+
 
 def _absolute_without_following(path: Path) -> Path:
     """Absolute form of ``path`` that does not follow a final symlink.

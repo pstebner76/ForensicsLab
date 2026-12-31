@@ -37,6 +37,14 @@ from forensicslab.evidence import (
     validate_directory,
     validate_file,
 )
+from forensicslab.carve import (
+    CARVE_FIELDS,
+    carve_image,
+    carve_summary,
+    parse_types,
+    prepare_carve_directory,
+    refuse_report_inside_input,
+)
 from forensicslab.hashing import HASH_FIELDS, hash_paths
 from forensicslab.hashsets import MATCH_FIELDS, build_index, load_hash_set, match_paths, match_summary
 from forensicslab.signatures import SIG_FIELDS, sig_paths, sig_summary
@@ -58,6 +66,7 @@ examples:
   forensicslab entropy -f suspicious.bin --csv out/
   forensicslab sig -d evidence/ --csv out/
   forensicslab match -d evidence/ --good known-good.txt --bad known-bad.txt
+  forensicslab carve -f disk.dd --out carved/ --csv carved/
   python triage.py suspicious.bin
 """.strip()
 
@@ -145,6 +154,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     for subparser in (hash_parser, triage_parser, entropy_parser, sig_parser, match_parser):
         _add_common_arguments(subparser)
+
+    carve_parser = subcommands.add_parser(
+        "carve",
+        help="Carve files out of a raw image by header and footer.",
+        description=(
+            "Scan a raw image or other binary file for JPEG, PNG, GIF, PDF, "
+            "and ZIP headers. The input is opened read-only and read in chunks. "
+            "Carved files are written to --out. --csv and --json write the report."
+        ),
+    )
+    carve_parser.add_argument(
+        "-f",
+        "--file",
+        required=True,
+        metavar="PATH",
+        help="Raw image or binary file to scan. Opened read-only.",
+    )
+    carve_parser.add_argument(
+        "--out",
+        required=True,
+        metavar="DIR",
+        help="Directory for carved files. Must be empty unless --force is set.",
+    )
+    carve_parser.add_argument(
+        "--types",
+        metavar="LIST",
+        help="Comma-separated types to carve: jpeg, png, gif, pdf, zip. Default: all of them.",
+    )
+    carve_parser.add_argument(
+        "--max-size",
+        type=int,
+        metavar="BYTES",
+        help="Stop a carve after this many bytes if no footer is found. Overrides the per-type cap.",
+    )
+    carve_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --out to be a non-empty directory, and replace a carved file of the same name.",
+    )
+    carve_parser.add_argument(
+        "--csv",
+        metavar="DIR",
+        help="Directory to write carve.csv into.",
+    )
+    carve_parser.add_argument(
+        "--json",
+        metavar="DIR",
+        help="Directory to write carve.json into.",
+    )
     return parser
 
 
@@ -199,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "carve":
+        return _run_carve(args)
     try:
         files = [validate_file(value) for value in (args.files or [])]
         directories = [validate_directory(value) for value in (args.directories or [])]
@@ -326,6 +386,75 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if write_failed or errors:
         return 1
+    return 0
+
+
+def _run_carve(args: argparse.Namespace) -> int:
+    """Run the carve command. The input image is never opened for writing."""
+
+    reader = EvidenceReader()
+    try:
+        image = validate_file(args.file)
+        types = parse_types(args.types)
+        out_dir = prepare_carve_directory(args.out, image, force=args.force)
+        csv_dir = Path(args.csv).expanduser().resolve() if args.csv else None
+        json_dir = Path(args.json).expanduser().resolve() if args.json else None
+        if csv_dir is not None:
+            refuse_report_inside_input(csv_dir, image)
+            csv_dir.mkdir(parents=True, exist_ok=True)
+        if json_dir is not None:
+            refuse_report_inside_input(json_dir, image)
+            json_dir.mkdir(parents=True, exist_ok=True)
+        rows = carve_image(
+            image,
+            out_dir,
+            types,
+            args.max_size,
+            reader,
+            force=args.force,
+        )
+    except UsageError as exc:
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        return 2
+    except OSError as exc:
+        _emit(sys.stderr, f"error: {exc.strerror or exc}")
+        return 1
+
+    if reader.atime_warning:
+        _emit(sys.stderr, str(portable_text(reader.atime_warning)))
+    try:
+        if rows:
+            write_console(rows, CARVE_FIELDS)
+        else:
+            print("No files carved.")
+        print()
+        print(carve_summary(rows))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _silence_stdout()
+
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if csv_dir is not None:
+            refuse_output_alias(csv_dir / "carve.csv", [image])
+            staged.append(stage_csv(csv_dir, "carve", rows, CARVE_FIELDS))
+        if json_dir is not None:
+            refuse_output_alias(json_dir / "carve.json", [image])
+            staged.append(stage_json(json_dir, "carve", rows, CARVE_FIELDS))
+        publish_staged(staged)
+        for _temporary, destination in staged:
+            _emit(sys.stderr, str(portable_text(f"Wrote {destination}")))
+    except UsageError as exc:
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
+        return 2
+    except OSError as exc:
+        _emit(sys.stderr, f"error: Cannot write output: {exc.strerror or exc}")
+        return 1
+    except BaseException:
+        discard_staged(staged)
+        raise
+    finally:
+        discard_staged(staged)
     return 0
 
 

@@ -38,6 +38,7 @@ def test_help_lists_every_subcommand(capsys):
     assert "entropy" in output
     assert "sig" in output
     assert "match" in output
+    assert "carve" in output
     assert "--csv" in output
 
 
