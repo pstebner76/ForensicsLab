@@ -5,3 +5,59 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Evidence and case data - never commit
+# Disk and memory images, including split segments.
+*.dd
+*.raw
+*.img
+*.001
+*.0[0-9][0-9]
+*.E01
+*.e01
+*.E[0-9][0-9]
+*.e[0-9][0-9]
+*.Ex01
+*.ex01
+*.L01
+*.l01
+*.aff
+*.aff4
+*.vmdk
+*.vhd
+*.vhdx
+*.mem
+*.dmp
+*.ad1
+
+# Working folders for evidence, cases, and tool output.
+evidence/
+cases/
+case/
+out/
+output/
+carved/
+report/
+
+# Generated reports. The tracked incident write-up stays in reports/.
+report.md
+*_report.json
+hash.csv
+hash.json
+triage.csv
+triage.json
+entropy.csv
+entropy.json
+sig.csv
+sig.json
+match.csv
+match.json
+carve.csv
+carve.json
+search.csv
+search.json
+
+# Keep tracked documentation and fixtures visible.
+!reports/
+!reports/**
+!sample.txt

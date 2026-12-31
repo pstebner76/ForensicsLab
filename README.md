@@ -311,7 +311,16 @@ python triage.py evidence/abc.txt
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
+## Handling evidence
+
+Keep case data outside the repository, for example `D:\CFCE\`, and send
+tool output there with `--csv`, `--json`, `--out`, or the report `--out`
+directory. This repository is public. Confidential practical images and
+work data must never be committed. The `.gitignore` rules are only a
+safety net.
+
 ## Forensic soundness
+
 
 These tools are for learning and for triage of a copy. They are not a
 write blocker, and they are not a substitute for hashing a forensic image
