@@ -313,11 +313,12 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 
 ## Handling evidence
 
-Keep case data outside the repository, for example `D:\CFCE\`, and send
-tool output there with `--csv`, `--json`, `--out`, or the report `--out`
-directory. This repository is public. Confidential practical images and
-work data must never be committed. The `.gitignore` rules are only a
-safety net.
+Public practice findings, reports, and tool output may be committed under
+`labs/`, for example `labs/cfreds/<case>/` or `labs/vulnhub/<box>/`.
+Confidential or exam casework must stay in `confidential/`, `cfce/`,
+`CFCE/`, `work/`, `private/`, or `cases/`, or outside the repository,
+for example `D:\CFCE\`. Raw images stay untracked everywhere because of
+GitHub's 100 MB file limit; link to the public source instead.
 
 ## Forensic soundness
 

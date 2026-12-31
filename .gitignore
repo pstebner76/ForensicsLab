@@ -7,7 +7,9 @@ dist/
 build/
 
 # Evidence and case data - never commit
-# Disk and memory images, including split segments.
+# Raw images are ignored everywhere, including labs/, because of size.
+# GitHub rejects files over 100 MB. Link to the public source instead of
+# committing the image. This is a size rule, not a confidentiality rule.
 *.dd
 *.raw
 *.img
@@ -30,34 +32,11 @@ build/
 *.dmp
 *.ad1
 
-# Working folders for evidence, cases, and tool output.
-evidence/
+# Confidential and exam casework. Put that work in one of these folders,
+# or keep it outside the repository, for example D:\CFCE\.
+confidential/
+cfce/
+CFCE/
+work/
+private/
 cases/
-case/
-out/
-output/
-carved/
-report/
-
-# Generated reports. The tracked incident write-up stays in reports/.
-report.md
-*_report.json
-hash.csv
-hash.json
-triage.csv
-triage.json
-entropy.csv
-entropy.json
-sig.csv
-sig.json
-match.csv
-match.json
-carve.csv
-carve.json
-search.csv
-search.json
-
-# Keep tracked documentation and fixtures visible.
-!reports/
-!reports/**
-!sample.txt
