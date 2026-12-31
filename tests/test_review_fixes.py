@@ -65,7 +65,10 @@ def test_portable_text_escapes_terminal_controls():
 
 def test_console_escapes_a_control_character_in_a_filename(tmp_path, capsys):
     target = tmp_path / "bad\x1bname.txt"
-    target.write_bytes(ABC)
+    try:
+        target.write_bytes(ABC)
+    except OSError:
+        pytest.skip("this filesystem rejects control characters in filenames")
     assert main(["hash", "-f", str(target)]) == 0
     output = capsys.readouterr().out
     assert "\x1b" not in output

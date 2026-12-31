@@ -1,6 +1,7 @@
 """Timestamp tests. The platform split is checked without needing Windows or macOS."""
 
 import os
+import sys
 from types import SimpleNamespace
 
 from forensicslab.triage import (
@@ -82,10 +83,15 @@ def test_triage_reports_size_and_the_clocks_stat_actually_has(tmp_path):
     assert row["ModifiedTimeUtc"] == format_timestamp_ns(after.st_mtime_ns)
     assert row["AccessTimeUtc"] == format_timestamp_ns(after.st_atime_ns)
     assert row["ModifiedTimeUtc"] != row["AccessTimeUtc"]
-    # This host's stat() has no birth time, so creation stays blank and
-    # ctime is reported as a metadata change. utime itself updates ctime,
-    # which is why the value is read back from stat rather than predicted.
-    assert row["MetadataChangeTimeUtc"] == format_timestamp_ns(after.st_ctime_ns)
-    assert row["CreationTimeUtc"] == ""
+    # Windows st_ctime is creation time, so MetadataChangeTimeUtc stays
+    # blank and CreationTimeUtc carries ctime. Elsewhere ctime is the
+    # metadata-change clock. utime itself updates ctime, which is why the
+    # value is read back from stat rather than predicted.
+    if sys.platform == "win32":
+        assert row["CreationTimeUtc"] == format_timestamp_ns(after.st_ctime_ns)
+        assert row["MetadataChangeTimeUtc"] == ""
+    else:
+        assert row["MetadataChangeTimeUtc"] == format_timestamp_ns(after.st_ctime_ns)
+        assert row["CreationTimeUtc"] == ""
     assert after.st_mtime_ns == before.st_mtime_ns
     assert target.read_bytes() == b"hello"

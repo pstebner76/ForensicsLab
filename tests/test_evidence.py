@@ -24,7 +24,9 @@ def test_recursive_scan_sorts_and_skips_symlinks_and_fifos(tmp_path):
     outside.write_bytes(b"outside")
     (evidence / "link.txt").symlink_to(outside)
     (evidence / "linkdir").symlink_to(nested, target_is_directory=True)
-    os.mkfifo(evidence / "pipe")
+    fifo_created = hasattr(os, "mkfifo")
+    if fifo_created:
+        os.mkfifo(evidence / "pipe")
 
     # A second hard link is a different name and must stay in the list.
     os.link(evidence / "b.txt", evidence / "b-hardlink.txt")
@@ -36,9 +38,10 @@ def test_recursive_scan_sorts_and_skips_symlinks_and_fifos(tmp_path):
     notes = "\n".join(result.notes)
     assert "link.txt" in notes
     assert "linkdir" in notes
-    assert "pipe" in notes
     assert "Skipping symlink" in notes
-    assert "Skipping non-regular file" in notes
+    if fifo_created:
+        assert "pipe" in notes
+        assert "Skipping non-regular file" in notes
     assert result.errors == ()
 
 
@@ -47,6 +50,9 @@ def test_case_only_differences_sort_by_the_raw_path(tmp_path):
     evidence.mkdir()
     (evidence / "b.txt").write_bytes(b"b")
     (evidence / "B.txt").write_bytes(b"B")
+    names = sorted(path.name for path in evidence.iterdir())
+    if names != ["B.txt", "b.txt"]:
+        pytest.skip("this filesystem is case-insensitive, so B.txt and b.txt are one file")
     result = scan([], [validate_directory(evidence)], recursive=True)
     assert [path.name for path in result.files] == ["B.txt", "b.txt"]
 

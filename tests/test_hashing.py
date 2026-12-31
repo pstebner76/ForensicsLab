@@ -103,6 +103,8 @@ def test_symlink_swapped_in_after_the_path_was_accepted_is_refused(tmp_path):
 
 
 def test_fifo_open_fails_instead_of_blocking(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("os.mkfifo is not available on this platform")
     fifo = tmp_path / "pipe"
     os.mkfifo(fifo)
     reader = EvidenceReader()

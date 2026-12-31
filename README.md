@@ -129,6 +129,8 @@ not.
 The column this platform cannot fill is left blank. Blank means "`stat`
 does not provide this", not "the file was never created". On Linux,
 `CreationTimeUtc` is blank unless the interpreter exposes a birth time.
+On Windows, `MetadataChangeTimeUtc` stays blank because `stat` does not
+provide a separate metadata-change clock.
 
 `Size` here is `st_size`. For a regular file that is not changing, it
 matches the hash tool's byte count.
@@ -408,8 +410,9 @@ Library functions return data or raise. They do not call `sys.exit`.
 pytest
 ```
 
-GitHub Actions runs the same suite on push and pull request, on Python
-3.12 and 3.13, then runs all three subcommands plus `triage.py`. The known
+GitHub Actions runs the same suite on push and pull request, on Ubuntu,
+Windows, and macOS with Python 3.12 and 3.13, then runs every subcommand
+plus `triage.py`. The known
 digests live in `tests/vectors.py`. Those constants are published test
 vectors (and one frozen long-buffer digest). If a hash test fails, fix the
 hasher. Do not paste the program's new output over the vector.

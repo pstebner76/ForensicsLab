@@ -189,8 +189,13 @@ def test_triage_and_entropy_subcommands(tmp_path, capsys):
         assert reader.fieldnames == list(TRIAGE_FIELDS)
         row = next(reader)
     assert row["Size"] == "3"
-    assert row["CreationTimeUtc"] == ""
-    assert row["MetadataChangeTimeUtc"] != ""
+    if sys.platform == "win32":
+        # Windows st_ctime is the creation time. Metadata change is blank.
+        assert row["CreationTimeUtc"] != ""
+        assert row["MetadataChangeTimeUtc"] == ""
+    else:
+        assert row["CreationTimeUtc"] == ""
+        assert row["MetadataChangeTimeUtc"] != ""
 
     assert main(["entropy", "-f", str(target), "--json", str(output)]) == 0
     entropy_out = capsys.readouterr().out
@@ -260,6 +265,8 @@ def test_unsearchable_directory_is_exit_1(tmp_path, capsys):
 
 
 def test_non_utf8_filename_is_exported_as_utf8(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("raw non-UTF-8 byte filenames are a POSIX filesystem feature")
     name = os.fsdecode(b"bad\xff.bin")
     target = tmp_path / name
     try:
@@ -314,6 +321,8 @@ def test_output_directory_permission_error_is_exit_1(tmp_path, capsys):
 
 
 def test_non_utf8_skip_note_does_not_crash(tmp_path, capsys):
+    if sys.platform == "win32":
+        pytest.skip("raw non-UTF-8 byte filenames are a POSIX filesystem feature")
     evidence = tmp_path / "evidence"
     evidence.mkdir()
     (evidence / "real.txt").write_bytes(ABC)
