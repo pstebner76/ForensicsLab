@@ -110,6 +110,30 @@ def test_nonempty_output_directory_is_refused(tmp_path):
     prepare_carve_directory(str(out), tmp_path / "disk.dd", force=True)
 
 
+def test_empty_zip_is_carved(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w"):
+        pass
+    payload = buffer.getvalue()
+    image = tmp_path / "disk.dd"
+    image.write_bytes(b"xxxx" + payload)
+    out = tmp_path / "carved"
+    out.mkdir()
+    rows = carve_image(image, out, ["ZIP"], None, EvidenceReader())
+    assert len(rows) == 1
+    assert rows[0]["StartOffset"] == 4
+    assert (out / rows[0]["OutputName"]).read_bytes() == payload
+
+
+def test_carve_refuses_to_replace_the_input_image(tmp_path):
+    image = tmp_path / "jpg_00000000.jpg"
+    image.write_bytes(JPEG)
+    before = image.read_bytes()
+    with pytest.raises(UsageError, match="input image"):
+        carve_image(image, tmp_path, ["JPEG"], None, EvidenceReader(), force=True)
+    assert image.read_bytes() == before
+
+
 def test_output_inside_the_input_path_is_refused(tmp_path):
     image = tmp_path / "disk.dd"
     image.write_bytes(JPEG)

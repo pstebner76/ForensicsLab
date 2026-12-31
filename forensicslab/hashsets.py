@@ -113,13 +113,15 @@ def _parse_hash_set(text: str) -> tuple[dict[str, str], list[int]]:
         return {}, []
     first = raw_lines[content_indexes[0] - 1]
     if _looks_like_csv(first):
-        # Drop comment lines above the header so DictReader sees the header.
-        kept = [
-            line
-            for line in raw_lines
-            if not line.lstrip().startswith("#")
-        ]
-        return _parse_csv("\n".join(kept))
+        # Drop only the comment lines above the header. A later line that
+        # starts with # can be a quoted CSV field, and removing it would
+        # drop a real digest.
+        header_line = content_indexes[0]
+        kept = raw_lines[header_line - 1 :]
+        hashes, skipped = _parse_csv("\n".join(kept))
+        # DictReader counts from the header. Shift back to the file's lines.
+        shifted = [line + header_line - 1 for line in skipped]
+        return hashes, shifted
     hashes: dict[str, str] = {}
     skipped: list[int] = []
     for index in content_indexes:
@@ -155,6 +157,7 @@ def _parse_csv(text: str) -> tuple[dict[str, str], list[int]]:
     for line_number, row in enumerate(reader, start=2):
         found = False
         saw_value = False
+        saw_bad = False
         for column in hash_columns:
             value = (row.get(column) or "").strip()
             if not value:
@@ -162,11 +165,12 @@ def _parse_csv(text: str) -> tuple[dict[str, str], list[int]]:
             saw_value = True
             classified = classify_hash(value)
             if classified is None:
+                saw_bad = True
                 continue
             hash_type, digest = classified
             hashes[digest] = hash_type
             found = True
-        if saw_value and not found:
+        if saw_bad or (saw_value and not found):
             skipped.append(line_number)
     return hashes, skipped
 

@@ -16,6 +16,7 @@ search does not have that limit, because the overlap is the keyword length.
 
 from __future__ import annotations
 
+import os
 import re
 import stat
 from pathlib import Path
@@ -56,7 +57,7 @@ def load_keywords(keywords: list[str], keywords_file: str | None) -> tuple[list[
         if not stat.S_ISREG(info.st_mode):
             raise UsageError(f"Not a regular file: {path}")
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
         except OSError:
             raise
         except UnicodeError as exc:
@@ -91,8 +92,7 @@ def search_paths(
 ) -> tuple[list[dict[str, object]], list[str]]:
     """Search each path and return hit rows plus read errors."""
 
-    if sector_size <= 0:
-        raise UsageError("--sector-size must be a positive number of bytes.")
+    validate_search(keywords, encodings, case_sensitive, regex, sector_size)
     rows: list[dict[str, object]] = []
     errors: list[str] = []
     for path in paths:
@@ -131,8 +131,8 @@ def search_file(
     needles = _build_needles(keywords, encodings, case_sensitive, regex)
     overlap = REGEX_OVERLAP if regex else max((len(needle.pattern) for needle in needles), default=1)
     overlap = max(1, overlap)
-    size = path.lstat().st_size
     handle = reader.open_handle(path)
+    size = os.fstat(handle.fileno()).st_size
     rows: list[dict[str, object]] = []
     try:
         position = 0
@@ -143,8 +143,9 @@ def search_file(
             window = carry + chunk
             base = position - len(carry)
             limit = len(window) if not chunk else max(0, len(window) - overlap + 1)
+            at_eof = base + len(window) >= size
             for needle in needles:
-                for start in needle.find(window, case_sensitive):
+                for start in needle.find(window, case_sensitive, base=base, at_eof=at_eof):
                     absolute = base + start
                     if absolute < scanned_until or start >= limit:
                         continue
@@ -177,22 +178,50 @@ def search_summary(rows: list[dict[str, object]]) -> str:
         counts[key] = counts.get(key, 0) + 1
     lines = [f"Hits: {len(rows)}"]
     for keyword, encoding in sorted(counts):
-        lines.append(f"{keyword} [{encoding}]: {counts[(keyword, encoding)]}")
+        safe_keyword = portable_text(keyword)
+        safe_encoding = portable_text(encoding)
+        lines.append(f"{safe_keyword} [{safe_encoding}]: {counts[(keyword, encoding)]}")
     return "\n".join(lines)
 
 
 class _Needle:
     """One keyword encoded for one encoding, or one regex."""
 
-    def __init__(self, keyword: str, encoding: str, pattern: bytes, regex: re.Pattern[bytes] | None) -> None:
+    def __init__(
+        self,
+        keyword: str,
+        encoding: str,
+        pattern: bytes,
+        regex: re.Pattern[bytes] | None,
+        anchor_start: bool = False,
+        anchor_end: bool = False,
+    ) -> None:
         self.keyword = keyword
         self.encoding = encoding
         self.pattern = pattern
         self.regex = regex
+        self.anchor_start = anchor_start
+        self.anchor_end = anchor_end
 
-    def find(self, window: bytes, case_sensitive: bool) -> list[int]:
+    def find(
+        self,
+        window: bytes,
+        case_sensitive: bool,
+        *,
+        base: int = 0,
+        at_eof: bool = True,
+    ) -> list[int]:
         if self.regex is not None:
-            return [match.start() for match in self.regex.finditer(window)]
+            hits: list[int] = []
+            for match in self.regex.finditer(window):
+                # ``^`` and ``$`` see the window, not the file. A match that
+                # depends on an internal window edge is not a file-edge hit.
+                if self.anchor_start and base != 0 and match.start() == 0:
+                    continue
+                if self.anchor_end and not at_eof and _touches_window_end(window, match.end()):
+                    continue
+                hits.append(match.start())
+            return hits
         if self.encoding == "utf-8":
             haystack = window if case_sensitive else _ascii_fold(window)
             needle = self.pattern if case_sensitive else _ascii_fold(self.pattern)
@@ -216,8 +245,14 @@ def _build_needles(
             flags = re.ASCII
             if not case_sensitive:
                 flags |= re.IGNORECASE
-            compiled = re.compile(pattern, flags)
-            needles.append(_Needle(keyword, "regex", pattern, compiled))
+            try:
+                compiled = re.compile(pattern, flags)
+            except re.error as exc:
+                raise UsageError(f"Invalid regex: {exc}") from None
+            anchor_start, anchor_end = _regex_anchors(pattern)
+            needles.append(
+                _Needle(keyword, "regex", pattern, compiled, anchor_start, anchor_end)
+            )
             continue
         for encoding in encodings:
             if encoding == "utf-8":
@@ -241,16 +276,77 @@ def _find_all(haystack: bytes, needle: bytes) -> list[int]:
         start = index + 1
 
 
+def validate_search(
+    keywords: list[str],
+    encodings: list[str],
+    case_sensitive: bool,
+    regex: bool,
+    sector_size: int,
+) -> None:
+    """Reject a bad sector size or regex before any file is scanned."""
+
+    if sector_size <= 0:
+        raise UsageError("--sector-size must be a positive number of bytes.")
+    _build_needles(keywords, encodings, case_sensitive, regex)
+
+
 def _find_utf16(window: bytes, needle: bytes, encoding: str, case_sensitive: bool) -> list[int]:
     hits: list[int] = []
     last = len(window) - len(needle)
     folded_needle = needle if case_sensitive else _fold_utf16(needle, encoding)
     for index in range(0, last + 1):
-        piece = window[index:index + len(needle)]
-        compared = piece if case_sensitive else _fold_utf16(piece, encoding)
-        if compared == folded_needle:
+        if _utf16_matches(window, index, folded_needle, encoding, case_sensitive):
             hits.append(index)
     return hits
+
+
+def _utf16_matches(
+    window: bytes,
+    index: int,
+    needle: bytes,
+    encoding: str,
+    case_sensitive: bool,
+) -> bool:
+    for offset in range(0, len(needle), 2):
+        first = window[index + offset]
+        second = window[index + offset + 1]
+        if not case_sensitive:
+            if encoding == "utf-16le" and second == 0 and 65 <= first <= 90:
+                first += 32
+            elif encoding == "utf-16be" and first == 0 and 65 <= second <= 90:
+                second += 32
+        if first != needle[offset] or second != needle[offset + 1]:
+            return False
+    return True
+
+
+def _touches_window_end(window: bytes, end: int) -> bool:
+    if end == len(window):
+        return True
+    return bool(window.endswith(b"\n") and end == len(window) - 1)
+
+
+def _regex_anchors(pattern: bytes) -> tuple[bool, bool]:
+    """Return whether the pattern uses a start anchor or an end anchor."""
+
+    start = False
+    end = False
+    index = 0
+    while index < len(pattern):
+        byte = pattern[index]
+        if byte == 0x5C:  # backslash
+            if index + 1 < len(pattern) and pattern[index + 1] in (ord("A"),):
+                start = True
+            if index + 1 < len(pattern) and pattern[index + 1] in (ord("Z"), ord("z")):
+                end = True
+            index += 2
+            continue
+        if byte == ord("^"):
+            start = True
+        elif byte == ord("$"):
+            end = True
+        index += 1
+    return start, end
 
 
 def _ascii_fold(data: bytes) -> bytes:

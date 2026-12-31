@@ -82,6 +82,78 @@ def test_keywords_file_cannot_be_overwritten_by_the_report(tmp_path, capsys):
     assert keywords.read_text(encoding="utf-8") == "secret\n"
 
 
+def test_bad_sector_size_and_invalid_regex_exit_2(tmp_path, capsys):
+    image = tmp_path / "disk.dd"
+    image.write_bytes(b"secret")
+    assert main(["search", "-f", str(image), "-k", "secret", "--sector-size", "0"]) == 2
+    err = capsys.readouterr().err
+    assert "sector-size" in err
+    assert "Traceback" not in err
+    assert main(["search", "-f", str(image), "-k", "(", "--regex"]) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err
+
+
+def test_invalid_regex_is_rejected_when_no_files_are_scanned(tmp_path, capsys):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main(["search", "-d", str(empty), "-k", "(", "--regex"]) == 2
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert "No hits." not in captured.out
+    assert "Traceback" not in captured.err
+
+
+def test_regex_anchors_do_not_match_internal_chunk_boundaries(tmp_path):
+    image = tmp_path / "disk.dd"
+    image.write_bytes(b"A" * 20 + b"secret" + b"B" * 20)
+    reader = EvidenceReader(chunk_size=16)
+    start_rows = search_file(
+        image,
+        reader,
+        ["^secret"],
+        encodings=["utf-8"],
+        case_sensitive=True,
+        regex=True,
+        sector_size=512,
+    )
+    end_rows = search_file(
+        image,
+        reader,
+        ["secret$"],
+        encodings=["utf-8"],
+        case_sensitive=True,
+        regex=True,
+        sector_size=512,
+    )
+    assert start_rows == []
+    assert end_rows == []
+    image.write_bytes(b"secret")
+    assert search_file(
+        image, reader, ["^secret$"], encodings=["utf-8"], case_sensitive=True, regex=True, sector_size=512
+    )[0]["Offset"] == 0
+
+
+def test_keywords_file_strips_a_utf8_bom(tmp_path, capsys):
+    image = tmp_path / "disk.dd"
+    image.write_bytes(b"alpha")
+    keywords = tmp_path / "keywords.txt"
+    keywords.write_bytes(b"\xef\xbb\xbfalpha\n")
+    assert main(["search", "-f", str(image), "--keywords-file", str(keywords)]) == 0
+    assert "Keyword: alpha" in capsys.readouterr().out
+
+
+def test_summary_escapes_control_characters_in_keywords(tmp_path, capsys):
+    image = tmp_path / "disk.dd"
+    image.write_bytes(b"sec\x1bret")
+    assert main(["search", "-f", str(image), "-k", "sec\x1bret", "--case-sensitive"]) == 0
+    output = capsys.readouterr().out
+    summary = output.split("Hits:")[-1]
+    assert "\x1b" not in summary
+    assert "\\x1b" in summary
+
+
 def test_preview_escapes_control_characters(tmp_path, capsys):
     image = tmp_path / "disk.dd"
     image.write_bytes(b"aa\x1bsecret")
