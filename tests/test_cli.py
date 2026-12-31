@@ -40,6 +40,7 @@ def test_help_lists_every_subcommand(capsys):
     assert "match" in output
     assert "carve" in output
     assert "search" in output
+    assert "report" in output
     assert "--csv" in output
 
 
@@ -106,10 +107,15 @@ def test_hash_csv_and_json_share_column_order(tmp_path, capsys):
     assert rows[0]["Size"] == "3"
 
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    assert list(payload[0]) == list(HASH_FIELDS)
-    assert payload[0]["FileName"] == "café.bin"
-    assert payload[0]["Size"] == 3
-    assert payload[0]["SHA256"] == ABC_SHA256
+    assert payload["Provenance"]["Tool"] == "hash"
+    assert payload["Provenance"]["Version"]
+    assert str(payload["Provenance"]["CommandLine"]).startswith("forensicslab hash")
+    assert payload["Provenance"]["StartedUtc"].endswith("Z")
+    assert payload["Provenance"]["Inputs"]
+    assert list(payload["Rows"][0]) == list(HASH_FIELDS)
+    assert payload["Rows"][0]["FileName"] == "café.bin"
+    assert payload["Rows"][0]["Size"] == 3
+    assert payload["Rows"][0]["SHA256"] == ABC_SHA256
     assert json_path.read_text(encoding="utf-8").endswith("\n")
 
 
@@ -192,9 +198,9 @@ def test_triage_and_entropy_subcommands(tmp_path, capsys):
     assert "Band: low" in entropy_out
     assert "SHA256:" not in entropy_out
     payload = json.loads((output / "entropy.json").read_text(encoding="utf-8"))
-    assert list(payload[0]) == list(ENTROPY_FIELDS)
-    assert payload[0]["Entropy"] == 1.584963
-    assert payload[0]["Band"] == "low"
+    assert list(payload["Rows"][0]) == list(ENTROPY_FIELDS)
+    assert payload["Rows"][0]["Entropy"] == 1.584963
+    assert payload["Rows"][0]["Band"] == "low"
 
 
 def test_report_symlink_does_not_truncate_its_target(tmp_path, capsys):
@@ -267,7 +273,7 @@ def test_non_utf8_filename_is_exported_as_utf8(tmp_path):
     text = raw.decode("utf-8-sig")
     assert "bad" in text
     payload = json.loads((output / "hash.json").read_text(encoding="utf-8"))
-    assert payload[0]["SHA256"] == ABC_SHA256
+    assert payload["Rows"][0]["SHA256"] == ABC_SHA256
 
 
 def test_failed_json_write_leaves_the_previous_csv(tmp_path, monkeypatch, capsys):
@@ -281,7 +287,7 @@ def test_failed_json_write_leaves_the_previous_csv(tmp_path, monkeypatch, capsys
     def fail_json(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("forensicslab.cli.stage_json", fail_json)
+    monkeypatch.setattr("forensicslab.cli.stage_json_document", fail_json)
     code = main(["hash", "-f", str(target), "--csv", str(output), "--json", str(output)])
     assert code == 1
     assert "Cannot write output" in capsys.readouterr().err
@@ -396,7 +402,7 @@ def test_interrupt_removes_the_staged_csv_temp(tmp_path, monkeypatch):
     def interrupt(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("forensicslab.cli.stage_json", interrupt)
+    monkeypatch.setattr("forensicslab.cli.stage_json_document", interrupt)
     with pytest.raises(KeyboardInterrupt):
         main(["hash", "-f", str(target), "--csv", str(output), "--json", str(output)])
     assert list(output.glob(".hash.csv.*.tmp")) == []

@@ -271,6 +271,32 @@ password [utf-8]: 1
 `Sector` is `Offset` divided by 512, or by `--sector-size`. The keywords
 file may contain `#` comments. A report will not overwrite that file.
 
+### report
+
+Assemble a draft examination report from JSON outputs. The draft organizes
+recorded facts. It does not interpret them. Each findings section ends with
+an examiner-notes placeholder. Missing case metadata is written as a TODO.
+
+JSON written by the other commands is an object with a `Provenance` block
+and a `Rows` list, or `Matches` for `match`. The provenance block records
+the tool name, version, command line, start and end times, host OS, and
+input paths. The report command still reads an older JSON file that is
+only a list of rows.
+
+```bash
+forensicslab hash -f disk.dd --json out/
+forensicslab report -d out/ --case-file case.txt --out report/
+```
+
+```text
+# Draft forensic examination report
+...
+TODO: Examiner notes / interpretation
+```
+
+`--out` writes `report.md`. The report will not overwrite an input JSON
+file or the case file.
+
 ### The original script
 
 `python triage.py <file>` still prints only a SHA-256 digest. That was the
@@ -354,6 +380,8 @@ forensicslab/
   hashing.py    MD5, SHA-1, and SHA-256 in one pass
   triage.py     size and timestamps, with ctime labeled per platform
   entropy.py    Shannon entropy via collections.Counter
+  provenance.py tool, command line, clocks, and input paths for JSON
+  report.py     draft Markdown report from JSON outputs
   output.py     console text, CSV, and JSON in one column order
 triage.py       legacy SHA-256 wrapper
 tests/          one module per tool, plus walk and CLI tests
