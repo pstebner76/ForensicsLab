@@ -2,7 +2,7 @@
 
 Start at ``cli.py`` for the commands and ``evidence.py`` for the rules
 about touching disk. ``hashing.py``, ``triage.py``, ``entropy.py``,
-``signatures.py``, ``hashsets.py``, and ``carve.py`` are the tools. ``output.py`` turns
+``signatures.py``, ``hashsets.py``, ``carve.py``, and ``search.py`` are the tools. ``output.py`` turns
 their rows into console text, CSV, and JSON.
 
 The ``triage.py`` script at the repository root is the original

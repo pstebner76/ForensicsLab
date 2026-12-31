@@ -46,6 +46,7 @@ from forensicslab.carve import (
     refuse_report_inside_input,
 )
 from forensicslab.hashing import HASH_FIELDS, hash_paths
+from forensicslab.search import SEARCH_FIELDS, load_keywords, search_paths, search_summary
 from forensicslab.hashsets import MATCH_FIELDS, build_index, load_hash_set, match_paths, match_summary
 from forensicslab.signatures import SIG_FIELDS, sig_paths, sig_summary
 from forensicslab.output import (
@@ -68,6 +69,7 @@ examples:
   forensicslab sig -d evidence/ --csv out/
   forensicslab match -d evidence/ --good known-good.txt --bad known-bad.txt
   forensicslab carve -f disk.dd --out carved/ --csv carved/
+  forensicslab search -f disk.dd -k password --csv out/
   python triage.py suspicious.bin
 """.strip()
 
@@ -153,7 +155,53 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Known-bad hash set. Repeat the flag for another set.",
     )
-    for subparser in (hash_parser, triage_parser, entropy_parser, sig_parser, match_parser):
+    search_parser = subcommands.add_parser(
+        "search",
+        help="Search a raw image or files for keywords.",
+        description=(
+            "Search file bytes for keywords. ASCII/UTF-8 and UTF-16LE are "
+            "searched by default. Matching folds ASCII letters unless "
+            "--case-sensitive is set. --regex treats each keyword as an "
+            "ASCII byte regex. The input is opened read-only and read in chunks."
+        ),
+    )
+    search_parser.add_argument(
+        "-k",
+        "--keyword",
+        dest="keywords",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="Keyword to search for. Repeat the flag for another keyword.",
+    )
+    search_parser.add_argument(
+        "--keywords-file",
+        metavar="PATH",
+        help="File of keywords, one per line. Lines starting with # are comments.",
+    )
+    search_parser.add_argument(
+        "--utf16be",
+        action="store_true",
+        help="Also search UTF-16BE. UTF-16LE and ASCII/UTF-8 are always searched.",
+    )
+    search_parser.add_argument(
+        "--case-sensitive",
+        action="store_true",
+        help="Match case exactly. The default folds ASCII letters.",
+    )
+    search_parser.add_argument(
+        "--regex",
+        action="store_true",
+        help="Treat each keyword as an ASCII byte-level regular expression.",
+    )
+    search_parser.add_argument(
+        "--sector-size",
+        type=int,
+        default=512,
+        metavar="BYTES",
+        help="Sector size used for the Sector column. Default: 512.",
+    )
+    for subparser in (hash_parser, triage_parser, entropy_parser, sig_parser, match_parser, search_parser):
         _add_common_arguments(subparser)
 
     carve_parser = subcommands.add_parser(
@@ -282,6 +330,10 @@ def main(argv: list[str] | None = None) -> int:
                 hash_sets.append(load_hash_set(Path(value).expanduser(), "known-good"))
             for value in bad_sets:
                 hash_sets.append(load_hash_set(Path(value).expanduser(), "known-bad"))
+        keywords: list[str] = []
+        keywords_path = None
+        if args.command == "search":
+            keywords, keywords_path = load_keywords(args.keywords or [], args.keywords_file)
     except UsageError as exc:
         _emit(sys.stderr, str(portable_text(f"error: {exc}")))
         return 2
@@ -328,6 +380,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"warning: skipped {skipped} malformed hash-set lines"
                 + (f" (for example {shown})" if shown else ""),
             )
+    elif args.command == "search":
+        encodings = ["utf-8", "utf-16le"]
+        if args.utf16be:
+            encodings.append("utf-16be")
+        rows, read_errors = search_paths(
+            list(found.files),
+            reader,
+            keywords,
+            encodings=encodings,
+            case_sensitive=args.case_sensitive,
+            regex=args.regex,
+            sector_size=args.sector_size,
+        )
+        fields = SEARCH_FIELDS
+        stem = "search"
+        summary = search_summary(rows)
     else:
         _emit(sys.stderr, f"error: Unknown command {args.command}")
         return 2
@@ -342,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "match" and not rows:
             print("No matches.")
+        elif args.command == "search" and not rows:
+            print("No hits.")
         else:
             write_console(rows, fields)
         if summary:
@@ -366,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
         protected = list(found.files)
         if args.command == "match":
             protected.extend(hash_set.path for hash_set in hash_sets)
+        if args.command == "search" and keywords_path is not None:
+            protected.append(keywords_path)
         if csv_dir is not None:
             refuse_output_alias(csv_dir / f"{stem}.csv", protected)
         if json_dir is not None:

@@ -39,6 +39,7 @@ def test_help_lists_every_subcommand(capsys):
     assert "sig" in output
     assert "match" in output
     assert "carve" in output
+    assert "search" in output
     assert "--csv" in output
 
 

@@ -241,6 +241,36 @@ JPEG: 1
 `EndOffset` is the first byte after the carved file. `Ended` is
 `footer found` or `size cap hit`. `--max-size` overrides the per-type cap.
 
+### search
+
+Search a raw image, a binary file, or a folder for keywords. The input is
+opened read-only and read in chunks, with an overlap so a hit that crosses
+a chunk boundary is still found. ASCII/UTF-8 and UTF-16LE are searched by
+default. Matching folds ASCII letters unless `--case-sensitive` is set.
+`--regex` treats each keyword as an ASCII byte regex.
+
+```bash
+forensicslab search -f disk.dd -k password --keywords-file keywords.txt --csv out/
+```
+
+```text
+FullPath: /case/disk.dd
+FileName: disk.dd
+Size: 4096
+Keyword: password
+Encoding: utf-8
+Offset: 1024
+OffsetHex: 0x00000400
+Sector: 2
+Preview: ...password...
+
+Hits: 1
+password [utf-8]: 1
+```
+
+`Sector` is `Offset` divided by 512, or by `--sector-size`. The keywords
+file may contain `#` comments. A report will not overwrite that file.
+
 ### The original script
 
 `python triage.py <file>` still prints only a SHA-256 digest. That was the
