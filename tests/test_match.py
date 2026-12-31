@@ -54,7 +54,7 @@ def test_known_bad_match_stands_out_in_the_summary(tmp_path, capsys):
     assert code == 0
     output = capsys.readouterr().out
     assert "SetKind: known-bad" in output
-    assert "SetName: bad.txt" in output
+    assert "SetName: " + str(bad.resolve()) in output
     assert "Hash: " + ABC_SHA256 in output
     assert "KNOWN-BAD matches: 1" in output
     assert "Known-good matches: 0" in output

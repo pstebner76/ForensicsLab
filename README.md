@@ -199,7 +199,7 @@ FileName: abc.txt
 Size: 3
 HashType: SHA256
 Hash: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-SetName: known-bad.csv
+SetName: /case/known-bad.csv
 SetKind: known-bad
 
 Files hashed: 1
@@ -266,7 +266,10 @@ before you look inside it.
 - Two renames cannot be one atomic step. Do not run two copies of a tool
   into the same output directory at the same time; the reports can mix.
 - Temp-then-rename needs free space for the new report beside the old one.
-  Reports are small, and the temp file is removed if the write fails.
+  Reports are small. Removing a leftover temp file is best-effort: if that
+  cleanup fails, the original write error is still the one reported.
+- `match` loads each hash set fully into memory. A full NSRL set is too
+  large for a low-RAM machine; use a smaller subset.
 - The symlink-swap test replaces the file before the read. It does not
   race the open itself; `O_NOFOLLOW` is what covers that gap.
 - Listing a directory can still update that directory's own access time.

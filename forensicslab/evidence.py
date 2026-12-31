@@ -187,9 +187,12 @@ def refuse_output_alias(destination: Path, evidence_files: Sequence[Path]) -> No
         same_file = (
             info.st_dev == evidence_info.st_dev and info.st_ino == evidence_info.st_ino
         )
-        if same_file:
+        same_name = os.path.normcase(str(destination.resolve())) == os.path.normcase(
+            str(evidence.resolve())
+        )
+        if same_file or same_name:
             raise UsageError(
-                f"Refusing to overwrite evidence file {destination}. "
+                f"Refusing to overwrite input file {destination}. "
                 "Choose a report name that is not one of the files being read."
             )
 

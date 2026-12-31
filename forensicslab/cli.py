@@ -46,6 +46,7 @@ from forensicslab.output import (
     publish_staged,
     stage_csv,
     stage_json,
+    stage_json_document,
     write_console,
 )
 from forensicslab.triage import TRIAGE_FIELDS, triage_paths
@@ -222,11 +223,11 @@ def main(argv: list[str] | None = None) -> int:
             for value in bad_sets:
                 hash_sets.append(load_hash_set(Path(value).expanduser(), "known-bad"))
     except UsageError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        _emit(sys.stderr, str(portable_text(f"error: {exc}")))
         return 2
     except OSError as exc:
         # stat or mkdir failed. The path may be valid and still unreadable.
-        print(f"error: {exc.strerror or exc}", file=sys.stderr)
+        _emit(sys.stderr, f"error: {exc.strerror or exc}")
         return 1
 
     reader = EvidenceReader()
@@ -255,8 +256,20 @@ def main(argv: list[str] | None = None) -> int:
         fields = MATCH_FIELDS
         stem = "match"
         summary = match_summary(rows, hashed)
+        skipped = sum(hash_set.skipped for hash_set in hash_sets)
+        if skipped:
+            examples = []
+            for hash_set in hash_sets:
+                for line_number in hash_set.skipped_lines:
+                    examples.append(f"{hash_set.path}:{line_number}")
+            shown = ", ".join(examples[:5])
+            _emit(
+                sys.stderr,
+                f"warning: skipped {skipped} malformed hash-set lines"
+                + (f" (for example {shown})" if shown else ""),
+            )
     else:
-        print(f"error: Unknown command {args.command}", file=sys.stderr)
+        _emit(sys.stderr, f"error: Unknown command {args.command}")
         return 2
 
     # Diagnostics go to stderr so a person can redirect stdout and still
@@ -277,6 +290,9 @@ def main(argv: list[str] | None = None) -> int:
         # stdout is block-buffered when it is not a terminal. Flush before the
         # stderr "Wrote" lines so the records stay above those lines in a log.
         sys.stdout.flush()
+    except UnicodeEncodeError as exc:
+        _emit(sys.stderr, f"error: Cannot encode output: {exc}")
+        return 1
     except BrokenPipeError:
         # ``forensicslab hash -f a | head`` closes the pipe early. Without
         # this handler Python prints a traceback during shutdown. Point
@@ -287,16 +303,29 @@ def main(argv: list[str] | None = None) -> int:
     policy_refusal = False
     staged: list[tuple[Path, Path]] = []
     try:
+        protected = list(found.files)
+        if args.command == "match":
+            protected.extend(hash_set.path for hash_set in hash_sets)
         if csv_dir is not None:
-            refuse_output_alias(csv_dir / f"{stem}.csv", found.files)
+            refuse_output_alias(csv_dir / f"{stem}.csv", protected)
         if json_dir is not None:
-            refuse_output_alias(json_dir / f"{stem}.json", found.files)
+            refuse_output_alias(json_dir / f"{stem}.json", protected)
         # Write every temp file before renaming any of them. A failure
         # while writing JSON must not replace hash.csv and leave the old
         # hash.json beside it.
         if csv_dir is not None:
             staged.append(stage_csv(csv_dir, stem, rows, fields))
-        if json_dir is not None:
+        if json_dir is not None and args.command == "match":
+            skipped = sum(hash_set.skipped for hash_set in hash_sets)
+            document = {
+                "SkippedLines": skipped,
+                "Matches": [
+                    {field: portable_text(row[field]) for field in fields}
+                    for row in rows
+                ],
+            }
+            staged.append(stage_json_document(json_dir, stem, document))
+        elif json_dir is not None:
             staged.append(stage_json(json_dir, stem, rows, fields))
         publish_staged(staged)
         for _temporary, destination in staged:

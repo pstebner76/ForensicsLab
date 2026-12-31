@@ -29,11 +29,15 @@ def test_jpeg_named_txt_is_a_mismatch(tmp_path, capsys):
     honest.write_bytes(JPEG)
     assert main(["sig", "-f", str(disguised), "-f", str(honest)]) == 0
     output = capsys.readouterr().out
-    assert "FileName: photo.txt" in output
-    assert "DetectedType: JPEG" in output
-    assert "Mismatch: yes" in output
-    assert "FileName: photo.jpg" in output
-    assert "Mismatch: no" in output
+    blocks = [block for block in output.split("\n\n") if block.startswith("FullPath:")]
+    by_name = {}
+    for block in blocks:
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        by_name[fields["FileName"]] = fields
+    assert by_name["photo.txt"]["DetectedType"] == "JPEG"
+    assert by_name["photo.txt"]["Mismatch"] == "yes"
+    assert by_name["photo.jpg"]["DetectedType"] == "JPEG"
+    assert by_name["photo.jpg"]["Mismatch"] == "no"
     assert "Files checked: 2" in output
     assert "Mismatches: 1" in output
 
@@ -56,7 +60,7 @@ def test_generated_docx_zip_is_not_a_mismatch(tmp_path, capsys):
     assert "DetectedType: ZIP" in output
     assert "Mismatch: no" in output
     csv_text = (tmp_path / "out" / "sig.csv").read_text(encoding="utf-8-sig")
-    assert csv_text.splitlines()[0] == "FullPath,FileName,Extension,DetectedType,Mismatch"
+    assert csv_text.splitlines()[0] == "FullPath,FileName,Size,Extension,DetectedType,Mismatch"
     assert "letter.docx" in csv_text
 
 

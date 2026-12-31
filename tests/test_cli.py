@@ -218,7 +218,7 @@ def test_report_hard_link_to_evidence_is_refused(tmp_path, capsys):
     os.link(evidence, output / "hash.csv")
     code = main(["hash", "-f", str(evidence), "--csv", str(output)])
     assert code == 2
-    assert "Refusing to overwrite evidence file" in capsys.readouterr().err
+    assert "Refusing to overwrite input file" in capsys.readouterr().err
     assert evidence.read_bytes() == b"do-not-touch"
 
 
@@ -229,7 +229,7 @@ def test_report_name_that_is_the_evidence_file_is_refused(tmp_path, capsys):
     evidence.write_bytes(b"do-not-touch")
     code = main(["hash", "-f", str(evidence), "--csv", str(folder)])
     assert code == 2
-    assert "Refusing to overwrite evidence file" in capsys.readouterr().err
+    assert "Refusing to overwrite input file" in capsys.readouterr().err
     assert evidence.read_bytes() == b"do-not-touch"
 
 

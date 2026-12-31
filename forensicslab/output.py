@@ -39,7 +39,18 @@ def portable_text(value: object) -> object:
 
     if not isinstance(value, str):
         return value
-    return value.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    text = value.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    # Filenames are untrusted. A hostile name can contain ESC or other
+    # control bytes that a terminal would interpret. Escape C0, DEL, and
+    # C1 controls so console, CSV, and JSON show the bytes instead.
+    escaped: list[str] = []
+    for char in text:
+        code = ord(char)
+        if code < 32 or 127 <= code <= 159:
+            escaped.append(f"\\x{code:02x}")
+        else:
+            escaped.append(char)
+    return "".join(escaped)
 
 
 def write_console(rows: Sequence[Mapping[str, object]], fields: Sequence[str]) -> None:
@@ -114,6 +125,19 @@ def write_json(
     temporary, destination = stage_json(directory, stem, rows, fields)
     publish_staged([(temporary, destination)])
     return destination
+
+
+def stage_json_document(directory: Path, stem: str, document: object) -> tuple[Path, Path]:
+    """Write one JSON document to a temp file. Return ``(temporary, destination)``."""
+
+    destination = directory / f"{stem}.json"
+    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+    def write(handle) -> None:
+        handle.write(text)
+
+    temporary = _write_temp(directory, destination.name, "utf-8", write)
+    return temporary, destination
 
 
 def stage_json(
