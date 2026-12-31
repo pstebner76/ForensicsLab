@@ -1,11 +1,14 @@
 """CLI tests. Each subcommand is run through main(), which is what the console script calls."""
 
 import csv
+import io
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+from forensicslab.output import publish_staged
 
 import pytest
 
@@ -361,6 +364,70 @@ def test_unreadable_file_keeps_the_readable_sibling_and_exits_1(tmp_path, capsys
     assert "FileName: blocked.txt" not in captured.out
     assert "blocked.txt" in captured.err
     assert "Cannot read" in captured.err
+
+
+def test_cleanup_failure_does_not_hide_the_replace_error(tmp_path, monkeypatch):
+    temporary = tmp_path / ".hash.csv.tmp"
+    temporary.write_text("new report\n", encoding="utf-8")
+    destination = tmp_path / "hash.csv"
+
+    def fail_replace(*_args, **_kwargs):
+        raise OSError("replace failed")
+
+    def fail_unlink(self, missing_ok=False):
+        raise OSError("unlink failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    with pytest.raises(OSError, match="replace failed"):
+        publish_staged([(temporary, destination)])
+
+
+def test_interrupt_removes_the_staged_csv_temp(tmp_path, monkeypatch):
+    target = tmp_path / "abc.txt"
+    target.write_bytes(ABC)
+    output = tmp_path / "out"
+    output.mkdir()
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("forensicslab.cli.stage_json", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        main(["hash", "-f", str(target), "--csv", str(output), "--json", str(output)])
+    assert list(output.glob(".hash.csv.*.tmp")) == []
+    assert not (output / "hash.csv").exists()
+
+
+def test_wrote_line_does_not_fail_a_finished_report(tmp_path, monkeypatch):
+    target = tmp_path / "abc.txt"
+    target.write_bytes(ABC)
+    output = tmp_path / "café-out"
+
+    class AsciiStderr(io.TextIOBase):
+        encoding = "ascii"
+        errors = "strict"
+
+        def __init__(self) -> None:
+            self._buffer = io.StringIO()
+
+        def write(self, text: str) -> int:
+            text.encode("ascii")
+            return self._buffer.write(text)
+
+        def flush(self) -> None:
+            return None
+
+        def getvalue(self) -> str:
+            return self._buffer.getvalue()
+
+    stderr = AsciiStderr()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    code = main(["hash", "-f", str(target), "--csv", str(output)])
+    assert code == 0
+    assert (output / "hash.csv").is_file()
+    assert "Wrote" in stderr.getvalue()
+    stderr.getvalue().encode("ascii")
 
 
 def test_module_entrypoint_matches_hash_output(tmp_path):
