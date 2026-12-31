@@ -1,0 +1,290 @@
+"""Keyword search over a raw image or a folder of files.
+
+The input is opened read-only and read in chunks. A short overlap is kept
+so a hit that starts at the end of one chunk is still found. The image is
+never loaded whole.
+
+By default the search looks for ASCII/UTF-8 bytes and UTF-16LE, and it
+folds ASCII letters so ``Secret`` matches ``secret``. ``--utf16be`` adds
+UTF-16BE. Case-insensitive matching folds ASCII letters only.
+
+``--regex`` treats each keyword as a byte-level regular expression. Regex
+mode is ASCII only: the pattern is compiled as bytes, and a match longer
+than the overlap can be missed if it straddles a chunk boundary. Literal
+search does not have that limit, because the overlap is the keyword length.
+"""
+
+from __future__ import annotations
+
+import re
+import stat
+from pathlib import Path
+
+from forensicslab.evidence import EvidenceReader, UsageError, read_error_message
+from forensicslab.output import portable_text
+
+SEARCH_FIELDS = (
+    "FullPath",
+    "FileName",
+    "Size",
+    "Keyword",
+    "Encoding",
+    "Offset",
+    "OffsetHex",
+    "Sector",
+    "Preview",
+)
+
+DEFAULT_SECTOR_SIZE = 512
+PREVIEW_RADIUS = 16
+REGEX_OVERLAP = 65536
+
+
+def load_keywords(keywords: list[str], keywords_file: str | None) -> tuple[list[str], Path | None]:
+    """Return the keyword list and the keywords-file path, if one was given."""
+
+    loaded = [keyword for keyword in keywords if keyword]
+    path = None
+    if keywords_file:
+        path = Path(keywords_file).expanduser()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            raise UsageError(f"No such keywords file: {path}") from None
+        if stat.S_ISLNK(info.st_mode):
+            raise UsageError(f"Refusing to follow symlink: {path}")
+        if not stat.S_ISREG(info.st_mode):
+            raise UsageError(f"Not a regular file: {path}")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            raise
+        except UnicodeError as exc:
+            raise UsageError(f"Cannot read keywords file {path}: {exc}") from None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            loaded.append(stripped)
+        path = path.resolve()
+    # Keep the first spelling of a repeated keyword.
+    unique: list[str] = []
+    seen: set[str] = set()
+    for keyword in loaded:
+        if keyword not in seen:
+            unique.append(keyword)
+            seen.add(keyword)
+    if not unique:
+        raise UsageError("Provide at least one keyword with -k or --keywords-file.")
+    return unique, path
+
+
+def search_paths(
+    paths: list[Path],
+    reader: EvidenceReader,
+    keywords: list[str],
+    *,
+    encodings: list[str],
+    case_sensitive: bool,
+    regex: bool,
+    sector_size: int,
+) -> tuple[list[dict[str, object]], list[str]]:
+    """Search each path and return hit rows plus read errors."""
+
+    if sector_size <= 0:
+        raise UsageError("--sector-size must be a positive number of bytes.")
+    rows: list[dict[str, object]] = []
+    errors: list[str] = []
+    for path in paths:
+        try:
+            rows.extend(
+                search_file(
+                    path,
+                    reader,
+                    keywords,
+                    encodings=encodings,
+                    case_sensitive=case_sensitive,
+                    regex=regex,
+                    sector_size=sector_size,
+                )
+            )
+        except OSError as exc:
+            errors.append(read_error_message(path, exc))
+        except re.error as exc:
+            raise UsageError(f"Invalid regex {exc}") from None
+    rows.sort(key=lambda row: (str(row["FullPath"]), int(row["Offset"]), str(row["Keyword"])))
+    return rows, errors
+
+
+def search_file(
+    path: Path,
+    reader: EvidenceReader,
+    keywords: list[str],
+    *,
+    encodings: list[str],
+    case_sensitive: bool,
+    regex: bool,
+    sector_size: int,
+) -> list[dict[str, object]]:
+    """Search one file. Only a chunk plus overlap is held in memory."""
+
+    needles = _build_needles(keywords, encodings, case_sensitive, regex)
+    overlap = REGEX_OVERLAP if regex else max((len(needle.pattern) for needle in needles), default=1)
+    overlap = max(1, overlap)
+    size = path.lstat().st_size
+    handle = reader.open_handle(path)
+    rows: list[dict[str, object]] = []
+    try:
+        position = 0
+        scanned_until = 0
+        carry = b""
+        while True:
+            chunk = handle.read(reader.chunk_size)
+            window = carry + chunk
+            base = position - len(carry)
+            limit = len(window) if not chunk else max(0, len(window) - overlap + 1)
+            for needle in needles:
+                for start in needle.find(window, case_sensitive):
+                    absolute = base + start
+                    if absolute < scanned_until or start >= limit:
+                        continue
+                    rows.append(
+                        _hit_row(
+                            handle,
+                            path,
+                            size,
+                            needle,
+                            absolute,
+                            sector_size,
+                        )
+                    )
+            scanned_until = base + limit
+            if not chunk:
+                break
+            carry = window[-(overlap - 1):] if overlap > 1 else b""
+            position += len(chunk)
+    finally:
+        handle.close()
+    return rows
+
+
+def search_summary(rows: list[dict[str, object]]) -> str:
+    """Count hits per keyword and encoding."""
+
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        key = (str(row["Keyword"]), str(row["Encoding"]))
+        counts[key] = counts.get(key, 0) + 1
+    lines = [f"Hits: {len(rows)}"]
+    for keyword, encoding in sorted(counts):
+        lines.append(f"{keyword} [{encoding}]: {counts[(keyword, encoding)]}")
+    return "\n".join(lines)
+
+
+class _Needle:
+    """One keyword encoded for one encoding, or one regex."""
+
+    def __init__(self, keyword: str, encoding: str, pattern: bytes, regex: re.Pattern[bytes] | None) -> None:
+        self.keyword = keyword
+        self.encoding = encoding
+        self.pattern = pattern
+        self.regex = regex
+
+    def find(self, window: bytes, case_sensitive: bool) -> list[int]:
+        if self.regex is not None:
+            return [match.start() for match in self.regex.finditer(window)]
+        if self.encoding == "utf-8":
+            haystack = window if case_sensitive else _ascii_fold(window)
+            needle = self.pattern if case_sensitive else _ascii_fold(self.pattern)
+            return _find_all(haystack, needle)
+        return _find_utf16(window, self.pattern, self.encoding, case_sensitive)
+
+
+def _build_needles(
+    keywords: list[str],
+    encodings: list[str],
+    case_sensitive: bool,
+    regex: bool,
+) -> list[_Needle]:
+    needles: list[_Needle] = []
+    for keyword in keywords:
+        if regex:
+            try:
+                pattern = keyword.encode("ascii")
+            except UnicodeEncodeError:
+                raise UsageError(f"Regex keywords must be ASCII: {keyword}") from None
+            flags = re.ASCII
+            if not case_sensitive:
+                flags |= re.IGNORECASE
+            compiled = re.compile(pattern, flags)
+            needles.append(_Needle(keyword, "regex", pattern, compiled))
+            continue
+        for encoding in encodings:
+            if encoding == "utf-8":
+                pattern = keyword.encode("utf-8")
+            else:
+                pattern = keyword.encode(encoding)
+            if not pattern:
+                raise UsageError("A keyword cannot be empty.")
+            needles.append(_Needle(keyword, encoding, pattern, None))
+    return needles
+
+
+def _find_all(haystack: bytes, needle: bytes) -> list[int]:
+    hits: list[int] = []
+    start = 0
+    while True:
+        index = haystack.find(needle, start)
+        if index == -1:
+            return hits
+        hits.append(index)
+        start = index + 1
+
+
+def _find_utf16(window: bytes, needle: bytes, encoding: str, case_sensitive: bool) -> list[int]:
+    hits: list[int] = []
+    last = len(window) - len(needle)
+    folded_needle = needle if case_sensitive else _fold_utf16(needle, encoding)
+    for index in range(0, last + 1):
+        piece = window[index:index + len(needle)]
+        compared = piece if case_sensitive else _fold_utf16(piece, encoding)
+        if compared == folded_needle:
+            hits.append(index)
+    return hits
+
+
+def _ascii_fold(data: bytes) -> bytes:
+    return bytes(byte + 32 if 65 <= byte <= 90 else byte for byte in data)
+
+
+def _fold_utf16(data: bytes, encoding: str) -> bytes:
+    folded = bytearray(data)
+    if encoding == "utf-16le":
+        for index in range(0, len(folded) - 1, 2):
+            if folded[index + 1] == 0 and 65 <= folded[index] <= 90:
+                folded[index] += 32
+    else:
+        for index in range(0, len(folded) - 1, 2):
+            if folded[index] == 0 and 65 <= folded[index + 1] <= 90:
+                folded[index + 1] += 32
+    return bytes(folded)
+
+
+def _hit_row(handle, path: Path, size: int, needle: _Needle, offset: int, sector_size: int) -> dict[str, object]:
+    preview_start = max(0, offset - PREVIEW_RADIUS)
+    current = handle.tell()
+    handle.seek(preview_start)
+    preview_bytes = handle.read(PREVIEW_RADIUS + len(needle.pattern) + PREVIEW_RADIUS)
+    handle.seek(current)
+    preview = portable_text(preview_bytes.decode("latin-1"))
+    return {
+        "FullPath": str(path),
+        "FileName": path.name,
+        "Size": size,
+        "Keyword": needle.keyword,
+        "Encoding": needle.encoding,
+        "Offset": offset,
+        "OffsetHex": f"0x{offset:08X}",
+        "Sector": offset // sector_size,
+        "Preview": preview,
+    }
