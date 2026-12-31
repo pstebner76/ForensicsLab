@@ -311,7 +311,17 @@ python triage.py evidence/abc.txt
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
+## Handling evidence
+
+Public practice findings, reports, and tool output may be committed under
+`labs/`, for example `labs/cfreds/<case>/` or `labs/vulnhub/<box>/`.
+Confidential or exam casework must stay in `confidential/`, `cfce/`,
+`CFCE/`, `work/`, `private/`, or `cases/`, or outside the repository,
+for example `D:\CFCE\`. Raw images stay untracked everywhere because of
+GitHub's 100 MB file limit; link to the public source instead.
+
 ## Forensic soundness
+
 
 These tools are for learning and for triage of a copy. They are not a
 write blocker, and they are not a substitute for hashing a forensic image

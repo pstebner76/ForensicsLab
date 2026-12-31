@@ -5,3 +5,38 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Evidence and case data - never commit
+# Raw images are ignored everywhere, including labs/, because of size.
+# GitHub rejects files over 100 MB. Link to the public source instead of
+# committing the image. This is a size rule, not a confidentiality rule.
+*.dd
+*.raw
+*.img
+*.001
+*.0[0-9][0-9]
+*.E01
+*.e01
+*.E[0-9][0-9]
+*.e[0-9][0-9]
+*.Ex01
+*.ex01
+*.L01
+*.l01
+*.aff
+*.aff4
+*.vmdk
+*.vhd
+*.vhdx
+*.mem
+*.dmp
+*.ad1
+
+# Confidential and exam casework. Put that work in one of these folders,
+# or keep it outside the repository, for example D:\CFCE\.
+confidential/
+cfce/
+CFCE/
+work/
+private/
+cases/
